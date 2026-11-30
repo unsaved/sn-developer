@@ -37,36 +37,72 @@ another cascade directory).
 To defeat incompetent OOTB validation, update sys_script_validator records on your instance.
 We provide samples that you can just copy in.  See file "doc/scriptValidators.txt".
 
-### Transport Setup
-snUpload* and snVersions require for transport either ServiceNow CLI installed on client side
-and available in search path,
-or server-side installation of the provided Scripted REST API to serve the upload requests.
+### Transport and Authentication
+`snUpload`, `snMultiUpload`, and `snVersions` use one of two transport configurations:
+* **ServiceNow CLI (`snc`)** with a saved CLI profile (`SN_CLI_PROFILE`).
+* **ServiceNow Scripted REST API** with **ServiceNow SDK OAuth** credentials
+  (`SN_DEVELOPER_INST`). The SDK supplies the OAuth bearer token; no Basic-auth
+  username or password is needed for this transport.
+
+Set **only one** of `SN_CLI_PROFILE` and `SN_DEVELOPER_INST`.
 
 #### ServiceNow CLI Transport
-To use ServiceNow CLI as transport, ensure that the 'record' Command Group is working with your
-desired profile.  A good test command would be:
+To use ServiceNow CLI as transport, ensure that the `record` command group works with your
+chosen profile. For example:
 
 ```
-    snc -p default record query -t sys_propreties -q name=instance_name --fields=value
+    snc -p default record query -t sys_properties -q name=instance_name --fields=value
 ```
 
-You must set environmental variable 'SN_CLI_PROFILE' to enable SN CLI transport mode for
-snUpdate and snVersions.
+Set `SN_CLI_PROFILE` to that profile name, and leave `SN_DEVELOPER_INST` unset.
 
-#### Custom Scripted REST API Transport
-The 'resources/' directory for this package contains an Update Set export
-``sn-developer_service-US.xml`` which contains a working sample scripted REST API, 'sndev'.
-This provided service requires membership in role 'sndev' if you don't have admin,
-so add non-admin developer accounts to this role.
-This is implemented in global scope because a major purpose is to update records in multiple
-other scopes.
-In most cases you should not be facilitating script uploads to a Production environment, so
-consider editing the script to reject requests if the instance name isn't what you want.
-(There is a commented-out test for instance of name ``x``
-``resources/upload-wsop.js`` contains the JavaScript code for the service.
+#### Scripted REST API Transport (ServiceNow SDK OAuth)
+The `resources/` directory contains the Update Set export
+`sn-developer_service-US.xml`, which installs the sample Scripted REST API `sndev`.
+This server-side API **is still required for uploads**; OAuth changes how the client
+*authenticates*, not which endpoint processes the update. Read/compare operations use
+ServiceNow's Table API. Both types of request use the SDK's OAuth bearer token.
 
-You must set environmental variable 'SN_DEVELOPER_INST' to enable Scripted REST API transport mode
-for snUpdate and snVersions.
+The sample API requires the `sndev` role for users without `admin`; grant that role to
+non-admin developer accounts. It runs in global scope so it can update records in other
+scopes. Restrict its use to approved non-production instances, as appropriate.
+The operation code is in `resources/upload-wsop.js`.
+
+1. Create an OAuth credential with the **ServiceNow SDK CLI**. The alias must be the
+   **short instance hostname**, matching `SN_DEVELOPER_INST` (not the full URL):
+
+   ```bash
+   nowsdk auth --add https://mydev.service-now.com --type oauth --alias mydev
+   nowsdk auth --list
+   ```
+
+   The examples use `nowsdk` as a user-defined launcher for the bundled
+   `@servicenow/sdk` CLI. If your SDK CLI is named `now-sdk`, use that command instead.
+   The SDK stores the credentials and manages access-token refresh. You do not need to
+   place a password or bearer token in your environment script.
+
+2. Set the transport environment variables. For Git Bash or another POSIX shell:
+
+   ```bash
+   export SN_DEVELOPER_INST=mydev
+   export SN_RESTAPI_SCOPE=your_api_scope
+   export SN_RESTAPI_NAME=sndev   # Optional; sndev is the default
+   unset SN_CLI_PROFILE
+   ```
+
+   `SN_RESTAPI_SCOPE` is required: it is the API namespace appearing immediately after
+   `/api/` in the Scripted REST endpoint URL. `SN_RESTAPI_NAME` identifies the API
+   name. `SN_DEVELOPER_INST` selects the SDK OAuth alias **and** the instance host;
+   the alias must therefore refer to `https://mydev.service-now.com` in this example.
+   The SDK's *default* alias is not used to choose the instance for `snUpload`.
+
+3. If your network requires a proxy, optionally export `SN_NODE_HTTPS_PROXY` or
+   `SN_HTTPS_PROXY` with the proxy URL. `snUpload` prefers `SN_NODE_HTTPS_PROXY` when both
+   are defined and passes the selected proxy to its SDK token request and REST requests.
+   Standalone `nowsdk` commands may also need `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1`.
+
+The SDK OAuth login is separate from the older ServiceNow CLI (`snc`) profile mechanism.
+Do not set both transport selectors at once.
 
 ## Setup and Usage
 

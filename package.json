@@ -19,7 +19,7 @@
     "require-": "echo disabled node -p 'const { validate, is } = require(\"./index\"); validate(\"str\", \"int\");'",
     "import+": "echo disabled node -r esm -p 'import { validate, is } from \"./index\"; validate(\"str\", \"string\");'",
     "import-": "echo disabled node -r esm -p 'import { validate, is } from \"./index\"; validate(\"str\", \"int\");'",
-    "prepublishOnly": "node scripts/pack-release.mjs"
+    "pack:release": "node scripts/pack-release.mjs"
   },
   "keywords": [
     "ServiceNow",
@@ -35,7 +35,7 @@
   },
   "dependencies": {
     "@admc.com/eslint-plugin-sn": "^3.19.0",
-    "@servicenow/sdk": "4.14.2",
+    "@servicenow/sdk": "4.14.3",
     "ajv": "6.15.0",
     "axios": "^1.6.5",
     "checksum": "^1.0.0",
@@ -55,5 +55,9 @@
   ],
   "devDependencies": {
     "uri-js-replace": "1.0.3"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring-win32-x64-msvc": "1.2.0",
+    "@rollup/rollup-win32-x64-msvc": "4.62.2"
   }
 }

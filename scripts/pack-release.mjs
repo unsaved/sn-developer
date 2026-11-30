@@ -30,6 +30,11 @@ const patchedUndiciVersion = "7.30.2";
 const windowsKeyring = "@napi-rs/keyring-win32-x64-msvc";
 const windowsKeyringPath = `node_modules/${windowsKeyring}`;
 const windowsBinary = "keyring.win32-x64-msvc.node";
+const windowsRollup = "@rollup/rollup-win32-x64-msvc";
+const windowsRollupPath = `node_modules/${windowsRollup}`;
+const windowsRollupBinary = "rollup.win32-x64-msvc.node";
+const sdkVersion = "4.14.3";
+const windowsRollupVersion = "4.62.2";
 const readJson = filename => JSON.parse(readFileSync(filename, "utf8"));
 const writeJson = (filename, value) => {
     writeFileSync(filename, `${JSON.stringify(value, null, 2)}\n`);
@@ -162,7 +167,7 @@ console.info("URI regression, AJV reference validation, and ESLint smoke checks 
       `URI/AJV/ESLint checks failed. No publication allowed.\n${result.stderr || result.stdout}`);
     console.warn(result.stdout.trim());
 };
-// One-time tracked configuration; normal publishing never edits source manifests.
+// Configure a deliberate tarball-first release: npm 12 rejects publishing bundled overrides.
 if (process.argv[2] === "--configure") {
     const packageFile = path.join(projectRoot, "package.json");
     const manifest = readJson(packageFile);
@@ -170,14 +175,16 @@ if (process.argv[2] === "--configure") {
     const hook = "node scripts/pack-release.mjs";
     assert(!manifest.scripts?.prepublishOnly || manifest.scripts.prepublishOnly === hook,
       "Existing prepublishOnly hook needs reconciliation; configuration was not changed.");
+    assert(!manifest.scripts?.["pack:release"] || manifest.scripts["pack:release"] === hook,
+      "Existing pack:release hook needs reconciliation; configuration was not changed.");
     const overrides = manifest.overrides?.["@servicenow/sdk"];
     assert(overrides, "Expected the SDK development override.");
     assert.equal(overrides["@fastify/http-proxy"] ||
       overrides["@fastify/http-proxy@11.4.4"], "11.6.10", "Unexpected proxy override.");
     delete overrides["@fastify/http-proxy"];
     overrides["@fastify/http-proxy@11.4.4"] = "11.6.10";
-    manifest.scripts = { ...manifest.scripts, prepublishOnly: hook };
-    if (manifest.scripts["pack:release"] === hook) delete manifest.scripts["pack:release"];
+    manifest.scripts = { ...manifest.scripts, ["pack:release"]: hook };
+    delete manifest.scripts.prepublishOnly;
     const ignoreFile = path.join(projectRoot, ".npmignore");
     const inheritedIgnore = path.join(projectRoot, ".gitignore");
     const ignored = existsSync(ignoreFile) ? readFileSync(ignoreFile, "utf8") :
@@ -187,8 +194,8 @@ if (process.argv[2] === "--configure") {
         if (!ignoreLines.includes(pattern)) ignoreLines.push(pattern);
     writeFileSync(ignoreFile, `${ignoreLines.join("\n").replace(/\n*$/, "")}\n`);
     writeJson(packageFile, manifest);
-    console.warn("Configured package.json and .npmignore. Commit these with the helper.");
-    console.warn("Use your normal version, Git, and npm publish workflow.");
+    console.warn("Configured release packaging. Commit package.json, lockfile, and helper.");
+    console.warn("Use npm run pack:release; publish only the verified release tarball.");
     process.exit(0);
 }
 assert.equal(process.argv.length, 2, "Only --configure is accepted as an argument.");
@@ -198,14 +205,18 @@ try {
     const manifest = readJson(path.join(projectRoot, "package.json"));
     const lock = readJson(path.join(projectRoot, "package-lock.json"));
     const npmCli = process.env.npm_execpath;
-    assert(npmCli && existsSync(npmCli), "Run through npm publish or npm run prepublishOnly.");
+    assert(npmCli && existsSync(npmCli), "Run through npm run pack:release.");
     assert.equal(manifest.name, "@admc.com/sn-developer", "Unexpected project.");
     assert.equal(lock.lockfileVersion, 3, "Expected a version-3 package-lock.json.");
     assert.equal(lock.version, manifest.version, "Package and lockfile versions differ.");
     assert.deepEqual(lock.packages[""].dependencies, manifest.dependencies,
       "Package and lockfile dependencies differ; finish the development installation first.");
-    assert.equal(manifest.dependencies["@servicenow/sdk"], "4.14.2",
+    assert.equal(manifest.dependencies["@servicenow/sdk"], sdkVersion,
       "Review the release patch before changing SDK versions.");
+    assert.equal(manifest.scripts?.["pack:release"], "node scripts/pack-release.mjs",
+      "Run ./scripts/pack-release.mjs --configure first.");
+    assert(!manifest.scripts?.prepublishOnly,
+      "Release packaging must not run as prepublishOnly; configure first.");
     assert(manifest.bundleDependencies?.includes("@servicenow/sdk"), "SDK must be bundled.");
     assert.equal(manifest.overrides?.["@servicenow/sdk"]?.["@fastify/http-proxy@11.4.4"], "11.6.10",
       "Run node scripts/pack-release.mjs --configure before publishing.");
@@ -213,6 +224,14 @@ try {
     assert.equal(lock.packages[rollupPath]?.dependencies?.["@fastify/http-proxy"], "11.4.4",
       "The upstream dependency changed; review this temporary patch.");
     assert.equal(lock.packages[proxyPath]?.version, "11.6.10", "Unexpected http-proxy version.");
+    for (const [name, version] of [
+        [windowsKeyring, "1.2.0"], [windowsRollup, windowsRollupVersion],
+    ]) {
+        assert.equal(manifest.optionalDependencies?.[name], version,
+          `Missing release optional dependency: ${name}@${version}.`);
+        assert.equal(lock.packages[""].optionalDependencies?.[name], version,
+          `Synchronize package-lock.json for ${name} before preparing a release.`);
+    }
     assert(!existsSync(path.join(projectRoot, "npm-shrinkwrap.json")),
       "Remove the obsolete shrinkwrap from the release workflow before continuing.");
     assert(!["prepare", "prepack", "postpack"].some(name => manifest.scripts?.[name]),
@@ -266,7 +285,7 @@ try {
     temporaryRoot = mkdtempSync(path.join(tmpdir(), "sn-developer-pack-"));
     const stageRoot = path.join(temporaryRoot, "package");
     console.warn("Publish preparation revision: dependency-tree-cleanup-1.");
-    console.warn("Preparing SDK dependencies for npm publish; tracked files stay unchanged.");
+    console.warn("Preparing a staged release tarball; source files stay unchanged.");
     cpSync(projectRoot, stageRoot, {
         recursive: true,
         verbatimSymlinks: true,
@@ -314,7 +333,7 @@ try {
       "The nested Undici version changed; review the release patch.");
     const sdkCliFile = path.join(stageRoot, sdkCliPath, "package.json");
     const sdkCliManifest = readJson(sdkCliFile);
-    assert.equal(sdkCliManifest.version, "4.14.2", "Unexpected SDK CLI version.");
+    assert.equal(sdkCliManifest.version, sdkVersion, "Unexpected SDK CLI version.");
     assert(["7.29.1", patchedUndiciVersion].includes(sdkCliManifest.dependencies?.undici),
       "The SDK CLI's Undici dependency changed; review the release patch.");
     const undiciSource = path.join(stageRoot, undiciPath);
@@ -408,7 +427,7 @@ try {
       "The SDK's XML dependency changed; review its exclusion.");
     const xmlOwnerFile = path.join(stageRoot, buildPluginPath, "package.json");
     const xmlOwner = readJson(xmlOwnerFile);
-    assert.equal(xmlOwner.version, "4.14.2", "Unexpected SDK build-plugin version.");
+    assert.equal(xmlOwner.version, sdkVersion, "Unexpected SDK build-plugin version.");
     assert(!xmlOwner.dependencies?.libxmljs2, "libxmljs2 became a required SDK dependency.");
     assert(xmlOwner.optionalDependencies?.libxmljs2 === undefined ||
       xmlOwner.optionalDependencies.libxmljs2 === "0.37.0", "Unexpected XML dependency version.");
@@ -471,61 +490,73 @@ try {
     rmSync(path.join(stageRoot, uriPath), { recursive: true, force: true });
     checkUriRuntime(stageRoot, uriUsers);
 
-    // A Linux/macOS build can omit this optional package even though Windows needs it.
-    const nativeLocked = lock.packages[windowsKeyringPath];
-    assert.equal(nativeLocked?.version, "1.2.0", "Review the Windows keyring version.");
-    assert(nativeLocked.inBundle && nativeLocked.optional, "Unexpected Windows keyring metadata.");
-    assert.deepEqual(nativeLocked.os, ["win32"], "Unexpected Windows keyring platform.");
-    assert.deepEqual(nativeLocked.cpu, ["x64"], "Unexpected Windows keyring architecture.");
-    const keyringFile = path.join(stageRoot, "node_modules/@napi-rs/keyring/package.json");
-    assert.equal(readJson(keyringFile).optionalDependencies?.[windowsKeyring], nativeLocked.version,
-      "The keyring loader's Windows dependency changed; review the release patch.");
-    const nativeDirectory = path.join(stageRoot, windowsKeyringPath);
-    const nativeFile = path.join(nativeDirectory, windowsBinary);
-    let nativeSource = "installed development copy";
-    if (!existsSync(nativeFile)) {
-        console.warn(`Fetching ${windowsKeyring}@${nativeLocked.version} for the release copy.`);
-        // Run registry access from the project so its .npmrc/scope/auth settings are honored.
-        const nativePack = readPackResult(runNpm([
-            "pack", `${windowsKeyring}@${nativeLocked.version}`, "--json", "--ignore-scripts",
-            "--pack-destination", temporaryRoot,
-        ], projectRoot), windowsKeyring);
-        assert.equal(nativePack.version, nativeLocked.version,
-          "Unexpected native package version.");
-        assert.equal(nativePack.filename,
-          `napi-rs-keyring-win32-x64-msvc-${nativeLocked.version}.tgz`,
-          "Unexpected native archive filename.");
-        const nativeArchive = path.join(temporaryRoot, nativePack.filename);
-        assert.equal(`sha512-${createHash("sha512").update(readFileSync(nativeArchive)).
-          digest("base64")}`, nativeLocked.integrity,
-          "Windows keyring archive integrity mismatch.");
-        assert(nativePack.files.some(file => file.path === windowsBinary && file.size > 0),
-          "The Windows keyring archive contains no native binary.");
-        // Extract with npm into an empty temporary project, not the staged SDK or source tree.
-        // Offline and ignore-scripts prevent dependency downloads, compilation, or install hooks.
-        // Force permits this verified foreign-platform archive to be unpacked, never executed.
-        const extractionRoot = path.join(temporaryRoot, "native-extract");
-        mkdirSync(extractionRoot);
-        writeJson(path.join(extractionRoot, "package.json"), { private: true });
-        runNpm([
-            "i", "-C", extractionRoot, "-f", "--ignore-scripts", "--offline",
-            "--no-audit", "--no-fund", "--no-package-lock", "--no-save", nativeArchive,
-        ], extractionRoot);
-        cpSync(path.join(extractionRoot, windowsKeyringPath), nativeDirectory, {
-            recursive: true, verbatimSymlinks: true,
+    // Bundle verified Windows-native binaries even when preparing the release on Linux.
+    const windowsNativePackages = [];
+    for (const [name, version, loader, binary] of [
+        [windowsKeyring, "1.2.0", "node_modules/@napi-rs/keyring", windowsBinary],
+        [windowsRollup, windowsRollupVersion, "node_modules/rollup", windowsRollupBinary],
+    ]) {
+        const location = `node_modules/${name}`;
+        const nativeLocked = lock.packages[location];
+        assert.equal(nativeLocked?.version, version, `Review Windows native version: ${name}.`);
+        assert(nativeLocked.inBundle && nativeLocked.optional,
+          `Unexpected Windows native package lock metadata: ${name}.`);
+        assert.deepEqual(nativeLocked.os, ["win32"], `Unexpected platform: ${name}.`);
+        assert.deepEqual(nativeLocked.cpu, ["x64"], `Unexpected architecture: ${name}.`);
+        const loaderFile = path.join(stageRoot, loader, "package.json");
+        assert.equal(readJson(loaderFile).optionalDependencies?.[name], version,
+          `The native loader dependency changed: ${name}.`);
+        const nativeDirectory = path.join(stageRoot, location);
+        const nativeFile = path.join(nativeDirectory, binary);
+        let nativeSource = "installed development copy";
+        if (!existsSync(nativeFile)) {
+            console.warn(`Fetching ${name}@${version} for the release copy.`);
+            const nativePack = readPackResult(runNpm([
+                "pack", `${name}@${version}`, "--json", "--ignore-scripts",
+                "--pack-destination", temporaryRoot,
+            ], projectRoot), name);
+            assert.equal(nativePack.version, version, `Unexpected native version: ${name}.`);
+            const expectedArchive = `${name.slice(1).replace("/", "-")}-${version}.tgz`;
+            assert.equal(nativePack.filename, expectedArchive, `Unexpected archive: ${name}.`);
+            const nativeArchive = path.join(temporaryRoot, nativePack.filename);
+            assert.equal(`sha512-${createHash("sha512").update(readFileSync(nativeArchive)).
+              digest("base64")}`, nativeLocked.integrity,
+              `Windows native archive integrity mismatch: ${name}.`);
+            assert(nativePack.files.some(file => file.path === binary && file.size > 0),
+              `Windows native archive contains no binary: ${name}.`);
+            // Extract the verified foreign-platform package; do not run its install hooks.
+            const extractionRoot = path.join(temporaryRoot,
+              `native-extract-${name.slice(1).replace("/", "-")}`);
+            mkdirSync(extractionRoot);
+            writeJson(path.join(extractionRoot, "package.json"), {
+                name: "sn-native-extract", version: "0.0.0", private: true,
+            });
+            runNpm([
+                "i", "-C", extractionRoot, "-f", "--ignore-scripts", "--offline",
+                "--no-audit", "--no-fund", "--no-package-lock", "--no-save", nativeArchive,
+            ], extractionRoot);
+            mkdirSync(path.dirname(nativeDirectory), { recursive: true });
+            cpSync(path.join(extractionRoot, location), nativeDirectory, {
+                recursive: true, verbatimSymlinks: true,
+            });
+            nativeSource = "registry archive verified against package-lock.json";
+        }
+        const nativeManifest = readJson(path.join(nativeDirectory, "package.json"));
+        assert.equal(nativeManifest.name, name, `Unexpected native package: ${name}.`);
+        assert.equal(nativeManifest.version, version,
+          `Unexpected native package version: ${name}.`);
+        assert.equal(path.posix.normalize(nativeManifest.main || ""), binary,
+          `Unexpected native entry point: ${name}.`);
+        assert.deepEqual(nativeManifest.os, ["win32"], `Unexpected native platform: ${name}.`);
+        assert.deepEqual(nativeManifest.cpu, ["x64"], `Unexpected native CPU: ${name}.`);
+        assert(lstatSync(nativeFile).isFile() && lstatSync(nativeFile).size > 0,
+          `Windows native binary is missing, empty, or linked: ${name}.`);
+        windowsNativePackages.push({
+            name, version, source: nativeSource, binary: `${location}/${binary}`,
+            sha256: createHash("sha256").update(readFileSync(nativeFile)).digest("hex"),
         });
-        nativeSource = "registry archive verified against package-lock.json";
     }
-    const nativeManifest = readJson(path.join(nativeDirectory, "package.json"));
-    assert.equal(nativeManifest.name, windowsKeyring, "Unexpected Windows keyring package.");
-    assert.equal(nativeManifest.version, nativeLocked.version,
-      "Unexpected Windows keyring version.");
-    assert.equal(nativeManifest.main, windowsBinary, "Unexpected Windows keyring entry point.");
-    assert.deepEqual(nativeManifest.os, ["win32"], "Unexpected native package platform.");
-    assert.deepEqual(nativeManifest.cpu, ["x64"], "Unexpected native package architecture.");
-    assert(lstatSync(nativeFile).isFile() && lstatSync(nativeFile).size > 0,
-      "Windows keyring binary is missing, empty, or linked.");
-    console.warn("Windows x64 keyring binary is present in the release copy.");
+    console.warn("Windows keyring and Rollup x64 native binaries are staged.");
 
     // Removing optional parents leaves their private build/download dependencies orphaned.
     // Inspect the actual graph offline, then remove only extraneous directories in staging.
@@ -548,7 +579,7 @@ try {
 
     writeJson(path.join(stageRoot, "SDK-BUNDLE-PATCH.json"), {
         publisher: manifest.name,
-        sdkVersion: "4.14.2",
+        sdkVersion,
         patchedPackage: "@servicenow/isomorphic-rollup",
         patchedVersion: "1.3.14",
         dependency: "@fastify/http-proxy",
@@ -557,7 +588,7 @@ try {
         undiciPatch: {
             advisory: "CVE-2026-120415",
             package: "@servicenow/sdk-cli",
-            packageVersion: "4.14.2",
+            packageVersion: sdkVersion,
             field: "dependencies.undici",
             original: "7.29.1",
             replacement: patchedUndiciVersion,
@@ -597,13 +628,7 @@ try {
             removedBrowserBundles: uriUsers.map(location => `${location}/dist`),
             limitation: "AJV 6 prebuilt browser bundles are omitted; Node entry points remain.",
         },
-        windowsNativePackage: {
-            name: windowsKeyring,
-            version: nativeLocked.version,
-            source: nativeSource,
-            binary: `${windowsKeyringPath}/${windowsBinary}`,
-            sha256: createHash("sha256").update(readFileSync(nativeFile)).digest("hex"),
-        },
+        windowsNativePackages,
         buildPlatform: process.platform,
         buildArchitecture: process.arch,
         note: "Publisher-maintained dependency-manifest patch, not an upstream ServiceNow fix.",
@@ -636,6 +661,7 @@ try {
         `${sdkCliPath}/package.json`, `${undiciPath}/package.json`, `${undiciPath}/index.js`,
         `${sdkUndiciPath}/package.json`, `${sdkUndiciPath}/index.js`,
         `${windowsKeyringPath}/package.json`, `${windowsKeyringPath}/${windowsBinary}`,
+        `${windowsRollupPath}/package.json`, `${windowsRollupPath}/${windowsRollupBinary}`,
         ...peerCopies.map(copy => `${copy.to}/package.json`),
     ]) assert(packedFiles.has(required), `Required file missing from archive: ${required}`);
     const packedUndici = packed.files.filter(file =>
@@ -644,69 +670,20 @@ try {
         assert.equal(readJson(path.join(stageRoot, file.path)).version, patchedUndiciVersion,
           `Unexpected Undici version included in archive: ${file.path}`);
     console.warn(`Undici release check passed: all ${packedUndici.length} copies are 7.30.2.`);
-    // Install only verified, generated dependency corrections. Never rewrite root source files.
-    const replacements = [
-        `${rollupPath}/package.json`, `${sdkCliPath}/package.json`, sdkUndiciPath,
-        `${sdkPath}/package.json`, windowsKeyringPath, ...uriUsers,
-        `${buildPluginPath}/package.json`,
-        `${buildModules}/@cyclonedx/cyclonedx-library/package.json`,
-        ...(peerCopies.length ? [`${buildModules}/ajv`] : []),
-    ];
-    const backupRoot = path.join(temporaryRoot, "dependency-backup");
-    const changed = [];
-    const hiddenLock = path.join(projectRoot, "node_modules/.package-lock.json");
-    const hiddenLockBytes = existsSync(hiddenLock) ? readFileSync(hiddenLock) : null;
-    try {
-        for (const location of [...replacements, xmlPath, uriPath]) {
-            const target = path.join(projectRoot, location);
-            const backup = path.join(backupRoot, location);
-            const hadOriginal = existsSync(target);
-            if (hadOriginal) cpSync(target, backup, { recursive: true, verbatimSymlinks: true });
-            changed.push({ target, backup, hadOriginal });
-            rmSync(target, { recursive: true, force: true });
-            if (![xmlPath, uriPath].includes(location)) cpSync(
-              path.join(stageRoot, location), target, {
-                recursive: true, verbatimSymlinks: true,
-            });
-        }
-        // npm documents deleting this cache after manual node_modules edits.
-        rmSync(hiddenLock, { force: true });
-        const finalPack = readPackResult(runNpm([
-            "pack", "--json", "--dry-run", "--ignore-scripts",
-        ], projectRoot), manifest.name);
-        assertXmlExcluded(projectRoot, finalPack.files);
-        assertUriReplaced(projectRoot, finalPack.files, uriUsers);
-        assert(!finalPack.files.some(file => removedStagingPaths.some(location =>
-          file.path.startsWith(`${location}/`))), "An orphaned dependency would be published.");
-        checkUriRuntime(projectRoot, uriUsers);
-        const finalFiles = new Set(finalPack.files.map(file => file.path));
-        for (const required of [
-            "snUpload.js", `${sdkPath}/package.json`, `${rollupPath}/package.json`,
-            `${buildPluginPath}/package.json`,
-            `${buildModules}/@cyclonedx/cyclonedx-library/package.json`,
-            `${sdkCliPath}/package.json`, `${sdkUndiciPath}/package.json`,
-            `${sdkUndiciPath}/index.js`, `${proxyPath}/package.json`,
-            `${windowsKeyringPath}/package.json`, `${windowsKeyringPath}/${windowsBinary}`,
-            ...peerCopies.map(copy => `${copy.to}/package.json`),
-        ]) assert(finalFiles.has(required), `Missing from ordinary publish: ${required}`);
-        assert(!finalPack.files.some(file => /^(?:release\/|[^/]+\.tgz$)/.test(file.path)),
-          "Old release files would be published; run --configure and check package file rules.");
-        for (const file of finalPack.files.filter(file =>
-          /(?:^|\/)node_modules\/undici\/package\.json$/.test(file.path)))
-            assert.equal(readJson(path.join(projectRoot, file.path)).version, patchedUndiciVersion,
-              `Unexpected Undici version in ordinary publish: ${file.path}`);
-    } catch (error) {
-        for (const { target, backup, hadOriginal } of changed.reverse()) {
-            rmSync(target, { recursive: true, force: true });
-            if (hadOriginal) cpSync(backup, target, { recursive: true, verbatimSymlinks: true });
-        }
-        if (hiddenLockBytes !== null) writeFileSync(hiddenLock, hiddenLockBytes);
-        throw error;
-    }
-    console.warn("libxmljs2 exclusion passed for staging and ordinary npm publish.");
-    console.warn("URI.js replacement passed for staging and ordinary npm publish.");
-    console.warn("SDK preparation passed. npm can now publish the project normally.");
-    console.warn("Tracked package.json and package-lock.json were not changed by preparation.");
+    // Publish the validated staged archive, not the development tree with its npm overrides.
+    const releaseRoot = path.join(projectRoot, "release");
+    mkdirSync(releaseRoot, { recursive: true });
+    const sourceArchive = path.join(temporaryRoot, archiveName);
+    const releaseArchive = path.join(releaseRoot, archiveName);
+    cpSync(sourceArchive, releaseArchive);
+    const hash = filename => createHash("sha256").update(readFileSync(filename)).digest("hex");
+    assert.equal(hash(releaseArchive), hash(sourceArchive), "Copied release archive changed.");
+    console.warn("libxmljs2 exclusion, URI/AJV patches, and native-binary checks passed.");
+    console.warn(`Verified release tarball: ${releaseArchive}`);
+    console.warn(`SHA-256: ${hash(releaseArchive)}`);
+    console.warn("Source package.json, package-lock.json, and node_modules were not modified.");
+    console.warn("Publish the verified tarball; do not run npm publish . from this source tree.");
+
 } catch (error) {
     console.error(`Publish preparation failed: ${error.stack || error.message}`);
     process.exitCode = 1;

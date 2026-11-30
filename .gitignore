@@ -10,3 +10,4 @@ local/
 /node_modules
 /*?jre.?*
 /snglobals
+/release
