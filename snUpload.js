@@ -35,6 +35,7 @@ Honored environmental variables.  Either a or b variables are required:
   b SN_CLI_PROFILE:     ServiceNow CLI profile name for  target instance
     SN_HTTPS_PROXY:     Default proxy URL for SDK and API requests
     SN_NODE_HTTPS_PROXY: Optional Node-only override; leaves shared proxy settings unchanged
+    SN_DEVELOPER_SDK_DIR: Optional explicit SDK package directory (overrides local lookup)
     SN_LINT_STRICT:     If set (to anything) then snLint will be invoked with -r switch
   a SN_RESTAPI_SCOPE:   Scope of the WS Op upload resource path after '/api/'
     SN_RESTAPI_NAME:    Name of the WS upload definition name.  Defaults to 'sndev'.`.
@@ -466,23 +467,44 @@ ${pObj.stdout.toString("utf8")}`);
         };
         if (uploadEntry.appScope && !yargsDict.r && !yargsDict.c)
             opts.params.appscope = uploadEntry.appScope;
-        // Prefer this application's dependencies, then the working directory and its parents.
-        const sdkManifestPath = [
-            ...require.resolve.paths("@servicenow/sdk"),
-            ...require("node:module").createRequire(path.join(process.cwd(), "package.json")).
-              resolve.paths("@servicenow/sdk"),
-        ].
-          map(dir => path.join(dir, "@servicenow/sdk/package.json")).
-          find(manifestPath => fs.existsSync(manifestPath));
-        if (!sdkManifestPath)
+        // Resolve only from the work area, never sn-developer, PATH, or NODE_PATH.
+        let sdkDirectory = process.env.SN_DEVELOPER_SDK_DIR;
+        if (sdkDirectory === undefined) {
+            let searchDirectory = process.cwd();
+            while (searchDirectory) {
+                const candidate = path.join(searchDirectory, "node_modules/@servicenow/sdk");
+                if (fs.existsSync(candidate)) {
+                    sdkDirectory = candidate;
+                    break;
+                }
+                const parentDirectory = path.dirname(searchDirectory);
+                searchDirectory = parentDirectory === searchDirectory ? null : parentDirectory;
+            }
+        } else if (!sdkDirectory.trim() || !path.isAbsolute(sdkDirectory)) {
             throw new AppErr(
-              "Cannot find '@servicenow/sdk' from this script or the working directory.");
-        const sdkManifest = JSON.parse(fs.readFileSync(sdkManifestPath, "utf8"));
+              "SN_DEVELOPER_SDK_DIR must be an absolute SDK package directory path.");
+        }
+        if (!sdkDirectory)
+            throw new AppErr(`OAuth requires a separately installed '@servicenow/sdk'.
+No SDK was found in node_modules under the working directory or its ancestors.
+Install SDK in your work area using its required overrides, or set SN_DEVELOPER_SDK_DIR
+to the absolute path of an existing node_modules/@servicenow/sdk directory.`);
+        const sdkManifestPath = path.join(sdkDirectory, "package.json");
+        let sdkManifest;
+        try {
+            sdkManifest = JSON.parse(fs.readFileSync(sdkManifestPath, "utf8"));
+        } catch (e) {
+            throw new AppErr(`Cannot read SDK manifest '${sdkManifestPath}': ${e.message}`);
+        }
+        if (sdkManifest?.name !== "@servicenow/sdk")
+            throw new AppErr(`Not an '@servicenow/sdk' package: ${sdkManifestPath}`);
         const sdkBin = typeof sdkManifest.bin === "string" ?
           sdkManifest.bin : sdkManifest.bin?.["now-sdk"];
-        if (!sdkBin)
-            throw new AppErr("Installed '@servicenow/sdk' has no 'now-sdk' CLI entry.");
-        const sdkCliPath = path.resolve(path.dirname(sdkManifestPath), sdkBin);
+        if (typeof sdkBin !== "string" || !sdkBin)
+            throw new AppErr(`SDK has no 'now-sdk' CLI entry: ${sdkManifestPath}`);
+        const sdkCliPath = path.resolve(sdkDirectory, sdkBin);
+        if (!fs.existsSync(sdkCliPath) || !fs.statSync(sdkCliPath).isFile())
+            throw new AppErr(`SDK CLI entry is missing or not a file: ${sdkCliPath}`);
         if (yargsDict.v) {
             console.warn(`OAuth SDK ${sdkManifest.version}: ${sdkManifestPath}`);
             console.warn(`Runtime: Node ${process.version}; Axios ${axios.VERSION}`);

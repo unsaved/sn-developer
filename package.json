@@ -19,7 +19,8 @@
     "require-": "echo disabled node -p 'const { validate, is } = require(\"./index\"); validate(\"str\", \"int\");'",
     "import+": "echo disabled node -r esm -p 'import { validate, is } from \"./index\"; validate(\"str\", \"string\");'",
     "import-": "echo disabled node -r esm -p 'import { validate, is } from \"./index\"; validate(\"str\", \"int\");'",
-    "pack:release": "node scripts/pack-release.mjs"
+    "pack:release": "node scripts/pack-release.mjs",
+    "test:external-sdk": "node --test testExternalSdk/test.mjs"
   },
   "keywords": [
     "ServiceNow",
@@ -35,7 +36,6 @@
   },
   "dependencies": {
     "@admc.com/eslint-plugin-sn": "^3.19.0",
-    "@servicenow/sdk": "4.14.3",
     "ajv": "6.15.0",
     "axios": "^1.6.5",
     "checksum": "^1.0.0",
@@ -44,20 +44,10 @@
     "readline-sync": "^1.4.10",
     "zod": "^4.3.6"
   },
-  "overrides": {
-    "@servicenow/sdk": {
-      "@fastify/http-proxy@11.4.4": "11.6.10"
-    }
-  },
   "bundleDependencies": [
-    "@servicenow/sdk",
     "ajv"
   ],
   "devDependencies": {
     "uri-js-replace": "1.0.3"
-  },
-  "optionalDependencies": {
-    "@napi-rs/keyring-win32-x64-msvc": "1.2.0",
-    "@rollup/rollup-win32-x64-msvc": "4.62.2"
   }
 }

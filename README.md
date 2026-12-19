@@ -68,6 +68,23 @@ non-admin developer accounts. It runs in global scope so it can update records i
 scopes. Restrict its use to approved non-production instances, as appropriate.
 The operation code is in `resources/upload-wsop.js`.
 
+Install `@servicenow/sdk` separately in the application or standalone OAuth work area,
+using that area's approved npm overrides. `sn-developer` neither installs nor bundles SDK.
+This requirement applies to SDK OAuth operations, not lint-only or `SN_CLI_PROFILE` use.
+
+`snUpload` searches `node_modules/@servicenow/sdk` from its **working directory upward**,
+using the nearest installation. It does not search its own dependencies, `PATH`, or `NODE_PATH`.
+For VS Code tasks, set the task working directory to the application directory.
+A `now.config.json` file is not required for standalone OAuth use.
+
+To select an SDK explicitly, set `SN_DEVELOPER_SDK_DIR` to the absolute **package directory**
+ending in `node_modules/@servicenow/sdk`, not to its CLI file or `.bin` directory.
+On Windows, use a native absolute path such as `C:/work/app/node_modules/@servicenow/sdk`.
+An explicit setting takes precedence; an invalid setting fails rather than falling back.
+Unset it to restore automatic working-directory lookup. Use `snUpload -v` to report the
+selected SDK version and manifest path without displaying credentials.
+The SDK must support `auth --print ALIAS --format env`; no SDK-version migration is performed.
+
 1. Create an OAuth credential with the **ServiceNow SDK CLI**. The alias must be the
    **short instance hostname**, matching `SN_DEVELOPER_INST` (not the full URL):
 
@@ -76,8 +93,9 @@ The operation code is in `resources/upload-wsop.js`.
    nowsdk auth --list
    ```
 
-   The examples use `nowsdk` as a user-defined launcher for the bundled
-   `@servicenow/sdk` CLI. If your SDK CLI is named `now-sdk`, use that command instead.
+   The examples use `nowsdk` as a user-defined launcher for your separately installed
+   `@servicenow/sdk` CLI, normally `./node_modules/.bin/now-sdk` in the work area.
+   Use the same SDK installation that `snUpload -v` reports.
    The SDK stores the credentials and manages access-token refresh. You do not need to
    place a password or bearer token in your environment script.
 
