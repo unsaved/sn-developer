@@ -5,6 +5,9 @@
   "extends": "eslint:recommended",
   "parserOptions": { "ecmaVersion": "latest" },
   "ignorePatterns": ["resources/*.js"],
+  "overrides": [
+    { "files": ["scripts/*.mjs"], "parserOptions": { "sourceType": "module" } }
+  ],
   "rules": {
     "camelcase": ["warn", { "properties": "never" }],
     "eqeqeq": "error",
@@ -51,7 +54,7 @@
     "no-unused-vars": ["error", {
         "args": "all",
         "argsIgnorePattern": "^_?dummy",
-        "caughtErrors": "all", 
+        "caughtErrors": "all",
         "caughtErrorsIgnorePattern": "^_?dummy"
     }],
     "no-eq-null": "error",

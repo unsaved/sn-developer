@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
-    cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
-    realpathSync, rmSync, writeFileSync,
+    cpSync, existsSync, lstatSync, mkdirSync, readFileSync,
+    readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 // SDK is supplied externally. Retain only the existing AJV 6 URI-backend correction.
 const projectRoot = realpathSync(fileURLToPath(new URL("../", import.meta.url)));
+const stateRoot = path.join(projectRoot, ".sn-pack-state");
+const bundleReport = "SN-DEVELOPER-BUNDLE.json";
 const uriPath = "node_modules/uri-js";
 const uriReplacementName = "uri-js-replace";
 const uriReplacementVersion = "1.0.3";
@@ -140,14 +140,43 @@ const assertSdkExcluded = (root, files) => {
                   `SDK dependency remains in ${file.path}: ${field}.${name}`);
     }
 };
-assert.equal(process.argv.length, 2, "Run npm run pack:release without arguments.");
-let temporaryRoot;
-
+// The backup is generated dependency state, never a tracked source/lockfile rewrite.
+const restore = () => {
+    if (!existsSync(stateRoot)) return;
+    const state = readJson(path.join(stateRoot, "state.json"));
+    assert.equal(state.root, projectRoot, "Packaging backup belongs to a different checkout.");
+    const backup = path.join(stateRoot, "original-node_modules");
+    if (existsSync(backup)) {
+        rmSync(path.join(projectRoot, "node_modules"), { recursive: true, force: true });
+        renameSync(backup, path.join(projectRoot, "node_modules"));
+    }
+    if (state.reportOwned)
+        rmSync(path.join(projectRoot, bundleReport), { force: true });
+    rmSync(stateRoot, { recursive: true });
+    console.warn("Restored original node_modules; tracked package files were not changed.");
+};
+const action = process.argv[2] || "prepare";
+assert(process.argv.length <= 3 && ["prepare", "restore"].includes(action),
+  "Use npm pack, npm publish, or npm run pack:restore.");
+if (action === "restore") {
+    try {
+        restore();
+    } catch (error) {
+        console.error(`Packaging restoration failed: ${error.message}`);
+        process.exitCode = 1;
+    }
+    process.exit(process.exitCode || 0);
+}
+let ownsState = false;
 try {
+    assert(!existsSync(stateRoot),
+      "Active/interrupted packaging: stop other pack/publish jobs, then npm run pack:restore.");
+    assert(!existsSync(path.join(projectRoot, bundleReport)),
+      `Unexpected generated file: ${bundleReport}. Preserve it and resolve before packing.`);
     const manifest = readJson(path.join(projectRoot, "package.json"));
     const lock = readJson(path.join(projectRoot, "package-lock.json"));
     const npmCli = process.env.npm_execpath;
-    assert(npmCli && existsSync(npmCli), "Run through npm run pack:release.");
+    assert(npmCli && existsSync(npmCli), "Run through npm pack or npm publish.");
     assert.equal(manifest.name, "@admc.com/sn-developer", "Unexpected project.");
     assert.equal(lock.lockfileVersion, 3, "Expected a version-3 package-lock.json.");
     assert.equal(lock.version, manifest.version, "Package and lockfile versions differ.");
@@ -158,10 +187,12 @@ try {
     assert(!Object.keys(lock.packages).some(location =>
       /(?:^|\/)node_modules\/@servicenow\/sdk(?:$|\/|-)/.test(location)),
       "SDK is still in the lockfile; finish the SDK-free dependency installation first.");
-    assert.equal(manifest.scripts?.["pack:release"], "node scripts/pack-release.mjs",
-      "Unexpected pack:release command.");
-    assert(!["prepublishOnly", "prepare", "prepack", "postpack"].some(name =>
-      manifest.scripts?.[name]), "Review added lifecycle hooks before preparing the release.");
+    assert.equal(manifest.scripts?.prepack, "node scripts/pack-release.mjs");
+    assert.equal(manifest.scripts?.postpack, "node scripts/pack-release.mjs restore");
+    assert(!["prepare", "prepublish", "prepublishOnly", "publish", "postpublish"].some(name =>
+      manifest.scripts?.[name]), "Review added publishing lifecycle hooks before packing.");
+    assert(!manifest.overrides && !manifest.packageExtensions && !manifest.patchedDependencies,
+      "Review added root-only dependency policies before packing.");
     assert(!existsSync(path.join(projectRoot, "npm-shrinkwrap.json")),
       "Remove the obsolete shrinkwrap before preparing the release.");
     assert.equal(manifest.dependencies?.ajv, "6.15.0",
@@ -172,7 +203,8 @@ try {
       "Install the build input with npm i -D -E uri-js-replace@1.0.3 before preparation.");
     assert.equal(lock.packages[uriReplacementPath]?.version, uriReplacementVersion,
       "The URI replacement lock entry is missing or changed.");
-    assert.equal(lock.packages[uriPath]?.version, "4.4.1", "Review the upstream URI.js version.");
+    assert.equal(lock.packages[uriPath]?.version, "4.4.1",
+      "Review the upstream URI.js version.");
     for (const [location, pkg] of Object.entries(lock.packages)) {
         if (!pkg.dependencies?.["uri-js"]) continue;
         assert(location.endsWith("/ajv") && pkg.version === "6.15.0" &&
@@ -184,7 +216,8 @@ try {
     assert.equal(replacementManifest.name, uriReplacementName, "Unexpected URI replacement.");
     assert.equal(replacementManifest.version, uriReplacementVersion,
       "Unexpected replacement version.");
-    assert.equal(replacementManifest.main, "dist/index.js", "URI replacement entry point changed.");
+    assert.equal(replacementManifest.main, "dist/index.js",
+      "URI replacement entry point changed.");
     assert.equal(Object.keys(replacementManifest.dependencies || {}).length, 0,
       "URI replacement gained runtime dependencies; review packaging.");
     assert.equal(Object.keys(replacementManifest.optionalDependencies || {}).length, 0,
@@ -204,28 +237,34 @@ try {
           `Installed version differs from package-lock.json: ${location}`);
     }
 
-    const archiveName = `${manifest.name.slice(1).replace("/", "-")}-${manifest.version}.tgz`;
-    temporaryRoot = mkdtempSync(path.join(tmpdir(), "sn-developer-pack-"));
-    const stageRoot = path.join(temporaryRoot, "package");
-    console.warn("Publish preparation: external-sdk; AJV-only bundle correction.");
-    console.warn("Preparing an SDK-free staged release; source files stay unchanged.");
-    cpSync(projectRoot, stageRoot, {
+    // Exclusive ownership prevents two simultaneous packs from swapping each other's tree.
+    mkdirSync(stateRoot);
+    const state = { root: projectRoot, reportOwned: false };
+    writeJson(path.join(stateRoot, "state.json"), state);
+    ownsState = true;
+    const stageRoot = path.join(stateRoot, "prepared");
+    console.warn("Preparing ordinary npm pack/publish: external SDK; retained AJV correction.");
+    mkdirSync(stageRoot);
+    const copyOptions = {
         recursive: true,
         verbatimSymlinks: true,
         filter: source => {
             const relative = path.relative(projectRoot, source);
             const first = relative.split(path.sep)[0];
             // Retain .npmignore/.gitignore so npm still controls which source files are packed.
-            return ![".git", "release"].includes(first) &&
+            return ![".git", "release", ".sn-pack-state"].includes(first) &&
               ![".npmrc", ".package-lock.json"].includes(path.basename(source)) &&
               !(relative === first && relative.endsWith(".tgz")) &&
               !["package.json", "package-lock.json"].includes(relative);
         },
-    });
+    };
+    for (const entry of readdirSync(projectRoot))
+        cpSync(path.join(projectRoot, entry), path.join(stageRoot, entry), copyOptions);
 
-    const runNpm = (args, cwd = stageRoot) => {
+    const runNpm = (args, cwd = stageRoot, config = {}) => {
         const result = spawnSync(process.execPath, [npmCli, ...args], {
             cwd,
+            env: { ...process.env, npm_config_offline: "true", ...config },
             encoding: "utf8",
             stdio: ["ignore", "pipe", "pipe"],
             windowsHide: true,
@@ -240,7 +279,7 @@ try {
     writeJson(path.join(stageRoot, "package.json"), manifest);
     // Use the installed graph: npm can change the number and locations of deduplicated copies.
     const installedAjv = JSON.parse(runNpm([
-        "query", "[name=ajv]:not(:extraneous)", "--offline",
+        "query", "[name=ajv]:not(:extraneous)",
     ]));
     assert(Array.isArray(installedAjv), "Unexpected npm query result for AJV.");
     const uriUsers = installedAjv.filter(pkg => pkg.version.startsWith("6.")).map(pkg => {
@@ -280,7 +319,7 @@ try {
 
     // Remove only staged orphaned dependencies after replacing the URI backend.
     // Inspect the actual graph offline, then remove only extraneous directories in staging.
-    const extraneous = JSON.parse(runNpm(["query", ":extraneous", "--offline"]));
+    const extraneous = JSON.parse(runNpm(["query", ":extraneous"]));
     assert(Array.isArray(extraneous), "Unexpected npm query result for extraneous packages.");
     const extraneousLocations = extraneous.map(pkg => {
         assert(typeof pkg.location === "string" && pkg.location.startsWith("node_modules/") &&
@@ -295,9 +334,9 @@ try {
       !extraneousLocations.some(parent => location.startsWith(`${parent}/`)));
     for (const location of removedStagingPaths)
         rmSync(path.join(stageRoot, location), { recursive: true });
-    console.warn(`Staging cleanup removed ${removedStagingPaths.length} extraneous package trees.`);
+    console.warn(`Removed ${removedStagingPaths.length} extraneous staging package trees.`);
 
-    manifest.snDeveloperBundlePatch = {
+    const report = {
         sdk: "external; not included or installed by this package",
         uriReplacement: {
             original: { name: "uri-js", version: "4.4.1" },
@@ -307,39 +346,47 @@ try {
             removedBrowserBundles: uriUsers.map(location => `${location}/dist`),
         },
     };
-    writeJson(path.join(stageRoot, "package.json"), manifest);
+    writeJson(path.join(stageRoot, bundleReport), report);
 
     console.warn("Checking the staged dependency tree.");
-    runNpm(["ls", "-a", "--omit=dev"]);
-    console.warn("Packing the release archive without lifecycle scripts.");
-    const packed = readPackResult(runNpm([
-        "pack", "--json", "--ignore-scripts", "--pack-destination", temporaryRoot,
-    ]), manifest.name);
-    console.warn("Verifying the packed archive contents.");
+    runNpm(["ls", "-a"], stageRoot, { npm_config_omit: "dev" });
+    // This is an offline file-list check, not a recursive publish or a release tarball.
+    const packConfig = {
+        npm_config_json: "true", npm_config_dry_run: "true", npm_config_ignore_scripts: "true",
+    };
+    const packed = readPackResult(runNpm(["pack"], stageRoot, packConfig), manifest.name);
     assert.equal(packed.version, manifest.version, "Unexpected package version from npm pack.");
-    assert.equal(packed.filename, archiveName, "Unexpected archive filename from npm pack.");
     assertSdkExcluded(stageRoot, packed.files);
     assertUriReplaced(stageRoot, packed.files, uriUsers);
     assert(!packed.files.some(file => removedStagingPaths.some(location =>
       file.path.startsWith(`${location}/`))), "An extraneous dependency would be published.");
     assert(packed.files.some(file => file.path === "snUpload.js"), "snUpload.js missing.");
-    // Publish the validated staged archive, not the development tree with its unpatched AJV.
-    const releaseRoot = path.join(projectRoot, "release");
-    mkdirSync(releaseRoot, { recursive: true });
-    const sourceArchive = path.join(temporaryRoot, archiveName);
-    const releaseArchive = path.join(releaseRoot, archiveName);
-    cpSync(sourceArchive, releaseArchive);
-    const hash = filename => createHash("sha256").update(readFileSync(filename)).digest("hex");
-    assert.equal(hash(releaseArchive), hash(sourceArchive), "Copied release archive changed.");
-    console.warn("SDK exclusion and retained URI/AJV release checks passed.");
-    console.warn(`Verified release tarball: ${releaseArchive}`);
-    console.warn(`SHA-256: ${hash(releaseArchive)}`);
-    console.warn("Source package.json, package-lock.json, and node_modules were not modified.");
-    console.warn("Publish the verified tarball; do not run npm publish . from this source tree.");
+    assert(packed.files.some(file => file.path === bundleReport), "Bundle report missing.");
+    // npm itself packs this checkout after prepack returns. Only generated files are swapped.
+    renameSync(path.join(projectRoot, "node_modules"),
+      path.join(stateRoot, "original-node_modules"));
+    renameSync(path.join(stageRoot, "node_modules"), path.join(projectRoot, "node_modules"));
+    state.reportOwned = true;
+    writeJson(path.join(stateRoot, "state.json"), state);
+    cpSync(path.join(stageRoot, bundleReport), path.join(projectRoot, bundleReport));
 
+    // Verify the actual tree npm will pack, including the unchanged source lockfile's effects.
+    const actual = readPackResult(runNpm(["pack"], projectRoot, packConfig), manifest.name);
+    assertSdkExcluded(projectRoot, actual.files);
+    assertUriReplaced(projectRoot, actual.files, uriUsers);
+    const fileSet = files => files.map(file => file.path).sort();
+    assert.deepEqual(fileSet(actual.files), fileSet(packed.files),
+      "Actual publication file list differs from the verified staged list.");
+    console.warn("SDK exclusion and URI/AJV checks passed; npm will pack the prepared tree.");
+    console.warn("postpack restores the original dependency tree before registry publication.");
 } catch (error) {
     console.error(`Publish preparation failed: ${error.stack || error.message}`);
     process.exitCode = 1;
-} finally {
-    if (temporaryRoot) rmSync(temporaryRoot, { recursive: true, force: true });
+    if (ownsState) {
+        try {
+            restore();
+        } catch (restoreError) {
+            console.error(`Recovery required: npm run pack:restore. ${restoreError.message}`);
+        }
+    }
 }

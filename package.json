@@ -19,8 +19,10 @@
     "require-": "echo disabled node -p 'const { validate, is } = require(\"./index\"); validate(\"str\", \"int\");'",
     "import+": "echo disabled node -r esm -p 'import { validate, is } from \"./index\"; validate(\"str\", \"string\");'",
     "import-": "echo disabled node -r esm -p 'import { validate, is } from \"./index\"; validate(\"str\", \"int\");'",
-    "pack:release": "node scripts/pack-release.mjs",
-    "test:external-sdk": "node --test testExternalSdk/test.mjs"
+    "prepack": "node scripts/pack-release.mjs",
+    "postpack": "node scripts/pack-release.mjs restore",
+    "pack:restore": "node scripts/pack-release.mjs restore",
+    "test:packaging": "node scripts/test-packaging.mjs"
   },
   "keywords": [
     "ServiceNow",

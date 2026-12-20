@@ -15,6 +15,7 @@ lists update set records, and runs SN-aware ESLint checks.
 npm run lint          # ESLint this project's own JS (not SN scriptlets)
 npm run snLint        # Lint the SN resource scriptlets via snLint
 npm run lintHtml      # ESLint with HTML output to local/eslint.html
+npm run test:packaging # Isolated pack/publish/recovery verification; no external publication
 ```
 
 Individual bin scripts (global install or via `npm exec`):
@@ -26,7 +27,10 @@ suxList -h            # List sys_update_xml records from local US XML files
 snLintHtmlReport -h   # Recursive ESLint HTML report
 ```
 
-There is no test suite in this project.
+Publisher packaging is verified by `npm run test:packaging`; see `RELEASE-PACKAGING.md`.
+Release from the repository root with ordinary `npm publish`. The `prepack` and `postpack`
+hooks retain the AJV repair without bundling the SDK. Use patch releases until Nexus and
+integration acceptance pass; only then publish the new minor `.0`.
 
 ## Architecture
 
@@ -55,6 +59,9 @@ Key modules:
 - `sneslintrc.json` / `snglobals/` — ESLint config and global definitions
   for SN scriptlet linting (used by the separate `eslint-plugin-sn` package).
 
+## Output for pasting into chat, email, or web apps
+All or nearly all of these apps expect paragraphs to be entered in without line breaks.  Users are expected to enter line breaks only where you want to separate paragraphs, headings, sections, etc.-- so do that.  Do not enter any linebreaks in an effort to achieve any specific max-line-width because that just butchers the result in the app by making ugly staggered lines and series of empty space mid-sentence.  Just forget trygin to be smart and let the target app format lines at it wishes to.
+
 ## Coding Conventions
 
 For all of the Coding Standards below, use the rules not only when providing
@@ -62,7 +69,8 @@ complete scripts, but for all instructions and examples in conversational
 messages.
 
 ### Language-independent
-- **Line Limit**: 100 characters for all files.
+- **Switch style**: Whenever you proide me with commands (regardless whether inside a script or a command to be executed directly by copying) that have switch(es), if a switch has long and short versions (like "--version" vs "-v"), always use the short style-- I hate unnecessary verbosity.
+- **Line Limit**: Adhere to a 100-character line limit for all code files (programming code, HTML, JSON, SQL, etc). (Does not apply to freeform text or markdown files).
 - **Indentation** (no tabs):
   - 4 spaces for programming, scripting, and shell languages.
   - 2 spaces for HTML, data formats (JSON, XML), and line continuations.

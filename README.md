@@ -38,13 +38,16 @@ To defeat incompetent OOTB validation, update sys_script_validator records on yo
 We provide samples that you can just copy in.  See file "doc/scriptValidators.txt".
 
 ### Transport and Authentication
-`snUpload`, `snMultiUpload`, and `snVersions` use one of two transport configurations:
+`snUpload` and `snMultiUpload` use one of two transport configurations:
 * **ServiceNow CLI (`snc`)** with a saved CLI profile (`SN_CLI_PROFILE`).
 * **ServiceNow Scripted REST API** with **ServiceNow SDK OAuth** credentials
   (`SN_DEVELOPER_INST`). The SDK supplies the OAuth bearer token; no Basic-auth
   username or password is needed for this transport.
 
 Set **only one** of `SN_CLI_PROFILE` and `SN_DEVELOPER_INST`.
+
+`snVersions` retains its legacy NetRC/password REST authentication or `snc` profile transport;
+it does not use the external SDK OAuth path. Its verbose option can disclose credentials.
 
 #### ServiceNow CLI Transport
 To use ServiceNow CLI as transport, ensure that the `record` command group works with your
@@ -66,7 +69,7 @@ ServiceNow's Table API. Both types of request use the SDK's OAuth bearer token.
 The sample API requires the `sndev` role for users without `admin`; grant that role to
 non-admin developer accounts. It runs in global scope so it can update records in other
 scopes. Restrict its use to approved non-production instances, as appropriate.
-The operation code is in `resources/upload-wsop.js`.
+The operation code is in `resources/update-wsop.js`.
 
 Install `@servicenow/sdk` separately in the application or standalone OAuth work area,
 using that area's approved npm overrides. `sn-developer` neither installs nor bundles SDK.
@@ -226,3 +229,14 @@ attributes.
 For that reason, it's better to use snLint on your desktop or through a service.
 I have a snLint service that runs on the MID server and ServiceNow instances use this service from
 UI Actions and Remote Update Set preview BR.
+
+## Publishing this module
+
+Use ordinary `npm publish` from the publisher checkout after committing and versioning the
+release. Standard `prepack` / `postpack` hooks prepare and validate the SDK-free AJV bundle,
+then restore the development dependency tree. No manual tarball publication is required.
+
+Run `npm ci && npm run test:packaging` to verify the publisher workflow without publishing
+to an external registry. See [RELEASE-PACKAGING.md](RELEASE-PACKAGING.md) for release gates
+and interrupted-pack recovery. Use patch releases to verify Nexus delivery before the
+next minor `.0` release; permanent workstation setup remains deferred until then.

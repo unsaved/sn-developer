@@ -1,88 +1,74 @@
-# SDK-free sn-developer release preparation
+# Standard npm publication
 
-This revision is based on the supplied Git HEAD archive whose package version is 3.11.6.
-The version is intentionally unchanged. Assign the intended new version before publishing;
-do not publish the modified source as another copy of the existing 3.11.6 release.
+Run **plain `npm publish` from this repository root**. npm builds and publishes the package itself. No tarball argument, release wrapper, SDK bundle, or consumer install hook is required.
 
-## What changed
+## One-time verification of this change
 
-`sn-developer` no longer depends on or bundles `@servicenow/sdk`. Its SDK-only proxy override
-and Windows keyring/Rollup optional dependencies have been removed. The lockfile has been
-reconciled by npm without upgrading any retained package version.
-
-`snUpload` selects an external SDK from the working directory and its ancestors, or from the
-explicit `SN_DEVELOPER_SDK_DIR` package path. It never searches its own private dependencies,
-PATH, or NODE_PATH. Existing token retrieval, alias-to-instance validation, proxy handling,
-credential redaction, and non-SDK transports remain in place.
-
-## Why a packaging script remains
-
-The supplied `scripts/pack-release.mjs` is a publisher-side release-preparation script,
-not a user-workstation installer or an npm install lifecycle hook. It also corrects AJV 6's
-URI backend for ESLint independently of SDK. Deleting it would discard that existing
-correction. This revision removes SDK-specific preparation but retains the AJV correction
-and its original real-library regression checks.
-
-AJV 6.15.0 remains bundled. The staged copy uses uri-js-replace 1.0.3 instead of uri-js,
-and omits AJV's unreconstructed browser bundles. Only the temporary staging copy is changed;
-source package.json, package-lock.json, and node_modules are not modified by packaging.
-The source lockfile records the upstream inputs, not the patched release output.
-
-## Prepare a test tarball on the publishing workstation
-
-Apply all replacement files, including the reduced packaging script and lockfile. From the
-module-development repository, run:
+On the publishing workstation, with the intended source changes applied:
 
 ```bash
-npm ci &&
-npm run test:external-sdk &&
-npm run pack:release
+npm ci && npm run test:packaging
 ```
 
-`npm ci` deliberately replaces this repository's node_modules with the locked inputs.
-It uses the configured registry; no registry override or quarantine bypass is supplied.
-The fixture tests need no installed dependencies and can also be run directly:
+The test uses a disposable copy of the checkout and a loopback-only registry. It does not publish to npmjs or Nexus, read registry credentials, authenticate to ServiceNow, or change your source checkout. Its temporary directory and diagnostic log paths are printed. It verifies:
 
-```bash
-node --test testExternalSdk/test.mjs
-```
+1. Ordinary `npm pack` produces the SDK-free, repaired AJV bundle and restores the original dependency files.
+2. Plain `npm publish` sends the same package payload to the local test registry, with the original dependency tree already restored before transmission.
+3. A deliberately failed tarball write leaves a recoverable backup, and `pack:restore` restores the original dependency bytes.
 
-The packaging script requires the installed build inputs. It performs real URI/AJV/ESLint
-checks in a bounded child process, checks the staged dependency graph, and checks the actual
-npm pack file list for SDK or original URI.js payloads/dependency declarations. Failures
-block release creation. SDK installation itself is not part of release preparation.
+Both publisher scripts are linted first using this checkout's ESLint configuration. Real URI, AJV and ESLint runtime checks run inside each preparation. No test bypass is provided by the production helper.
 
-The verified npm package is written to:
+Success is the final line:
 
 ```text
-release/admc.com-sn-developer-<package-version>.tgz
+PASS: standard npm publishing workflow verified locally
 ```
 
-Use that archive for an isolated test installation. It is not interchangeable with a
-`git archive` source export. Do not use plain `npm pack` or `npm publish .` to bypass the
-staged AJV correction. After acceptance and your normal version increment, rerun packaging
-and publish the resulting verified release tarball using your normal registry configuration.
+This is publisher-side validation, not proof that Nexus will serve a new release. The next patch must still pass the real publication, Nexus installation and existing integration runner.
 
-## What the automated fixture tests establish
+## Release sequence
 
-The tests evaluate the complete snUpload.js source with controlled third-party dependencies,
-real temporary filesystem layouts, and real Node subprocesses executing fixture SDK CLIs.
-Axios and live SDK authentication are not used. This verifies selection, argument handling,
-error boundaries, credential-output handling, and preservation of SDK-independent paths;
-it does not certify Windows credential storage, Nexus policy, or an actual SDK release.
+Commit the implementation changes first. The next release remains a **patch in the current minor line**. From a clean checkout, using remote `origin` and the default `v` tag prefix:
 
-Remaining workstation acceptance: install the new archive into a disposable global prefix,
-confirm that its tree contains no SDK, then run its snUpload from a work area with your local
-SDK. Verify a real read, an actual expired-token refresh, and a missing-SDK failure. Use the
-same local installation for independent direct SDK authentication. Retain the normal lint,
-upload/download, Windows path/drive, and VS Code tests you already maintain.
+```bash
+npm version patch &&
+releaseVersion=$(node -p 'require("./package.json").version') &&
+git push origin HEAD "v$releaseVersion" &&
+npm publish
+```
 
-## Validation performed with this source update
+`npm version` creates the version commit and tag. `npm publish` uses your normal configured registry and authentication. No command in the packaging helper publishes to any registry.
 
-Node 22.16.0 / npm 10.9.2 were available in the editing environment. SDK discovery and OAuth
-boundary fixture tests passed (31 tests), as did JavaScript syntax checks and npm's offline
-lockfile dependency-tree check. Real npm query/ls/pack operations also passed twice using
-installed-package metadata fixtures with the real-library test deliberately excluded in
-that test-only copy; no fixture tarball is a usable release. Runtime dependencies could not be installed here because registry
-network access was unavailable. Real-library packaging and Windows/Nexus/live-OAuth tests
-must therefore run on the publishing/developer workstation; they are not claimed as passed.
+Reserve the next minor `x.y.0` until the patch has passed **plain publication -> Nexus download/install -> existing automated integration checks**, with the SDK remaining external. Keep global `sn-developer` as the primary supported installation and project-local installation as a supported alternative. Permanent workstation changes stay deferred until that release work is complete.
+
+## What the hooks do
+
+`prepack` stages the existing installed dependencies, checks the source manifest/lock agreement and SDK exclusion, and applies the already-required repair to AJV 6.15.0. AJV's URI resolver uses `uri-js-replace` 1.0.3 under that package's real name; the old `uri-js` payload and unrebuilt browser bundles are excluded. Real URI/AJV/ESLint regression checks and npm's dependency/file-list checks must pass.
+
+The hook then temporarily swaps the verified generated `node_modules` tree into place so **npm's own pack operation** reads it. It does not rewrite `package.json`, `package-lock.json`, command sources, or dependency versions. `SN-DEVELOPER-BUNDLE.json` carries the repair provenance in the publication; it replaces the old staged-manifest-only provenance field.
+
+`postpack` restores the original `node_modules` and removes the generated report. npm runs this hook after packing and before registry transmission. The backup and staged files are excluded from both Git and publication. Hooks do not execute for ordinary registry installs by end users.
+
+Internal `npm pack` calls are offline dry-run file-list checks with lifecycle scripts disabled to prevent recursion. They neither create the release artifact nor publish it. Never disable lifecycle scripts on the outer `npm pack` or `npm publish` command.
+
+## Interrupted packaging
+
+Do not run concurrent installs, builds, packs or publishes in the same checkout. A preparation error triggers immediate restoration. If npm fails after preparation or a process is interrupted before `postpack`, stop any running pack/publish process and run:
+
+```bash
+npm run pack:restore
+```
+
+The recovery hook is idempotent. Do not delete `.sn-pack-state` manually: it may contain the original dependency tree. A subsequent pack refuses an existing backup rather than guessing whether another packaging operation is active.
+
+## Source changes and compatibility
+
+The submitted source is version **3.11.7**. This change does not bump that version, change the dependency lockfile, or modify runtime command code. It replaces `pack:release` with standard `prepack`/`postpack` hooks and `test:packaging`. The old `test:external-sdk` script entry was removed because its target `testExternalSdk/test.mjs` is absent from the submitted HEAD archive; no runtime code or existing test file was removed.
+
+The publishing workstation reports Node **26.8.2** and npm **12.0.2**. Run the one verification command above there. The secure-workstation Node/npm/SDK setup does not need upgrading for this publisher-only change.
+
+## References
+
+- npm lifecycle documentation: https://docs.npmjs.com/cli/v12/using-npm/scripts/
+- npm 12.0.2 pack implementation: https://github.com/npm/cli/blob/v12.0.2/workspaces/libnpmpack/lib/index.js
+- npm 12.0.2 publish implementation: https://github.com/npm/cli/blob/v12.0.2/lib/commands/publish.js

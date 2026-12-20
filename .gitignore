@@ -11,3 +11,6 @@ local/
 /*?jre.?*
 /snglobals
 /release
+/.sn-pack-state/
+/SN-DEVELOPER-BUNDLE.json
+/*.tgz

@@ -17,3 +17,4 @@ local/
 /release/
 /*.tgz
 /SDK-BUNDLE-PATCH.json
+/.sn-pack-state/
