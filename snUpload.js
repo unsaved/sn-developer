@@ -28,10 +28,14 @@ const MULTI_SCRIPT_TABLES = [
 // We keep a copy of the yargs instance so we can invoke methods on it like .help().
 const yargs = require("yargs")(process.argv.slice(2)).
   strictOptions().
-  usage(`SYNTAX: $0 [-dnqrv] [-m POLL_MS] file.ext
-OR
-        $0 -e|h|u
-Honored environmental variables.  Either a or b variables are required:
+  usage(`SYNTAX:
+$0 [-dnqv] [-m POLL_MS] file.ext        Lint and upload
+$0 -c [-dqv] [-m POLL_MS] file.ext      Compare
+$0 -l|L [-dq] file.ext                  Lint only
+$0 -f|F|r|R [-dqv] file.ext             Fetch or retrieve
+$0 -e|h|u|--version
+Honored environmental variables.  Either a or b variables are required, except
+for lint only:
     SN_CF_COMMAND:      Comparison command template  (-e to display examples)
   a SN_DEVELOPER_INST:  Short target instance name; also the saved SDK OAuth alias
   b SN_CLI_PROFILE:     ServiceNow CLI profile name for  target instance
@@ -46,8 +50,8 @@ Honored environmental variables.  Either a or b variables are required:
       describe: "display Environment settings for different comparators",
       type: "boolean",
   }).
-  option("v", {
-      describe: "Verbose request logging (without credentials)",
+  option("u", {
+      describe: "writes a skeleton 'uploadmap.txt' file to current directory",
       type: "boolean",
   }).
   option("c", { describe: "Compare local to remote.  Don't upload or lint.", type: "boolean", }).
@@ -62,13 +66,17 @@ Honored environmental variables.  Either a or b variables are required:
         + "newlines.",
       type: "boolean",
   }).
+  option("l", {
+      describe: "only run snLint on specified file, don't upload.  Needs no target instance.",
+      type: "boolean",
+  }).
+  option("L", { describe: "Same as -l switch except with HTML output", type: "boolean", }).
   option("m", {
-      describe: "Monitor poll period in milliseconds, positive integer",
+      describe: "Monitor the file.  Polls with this period in milliseconds, a positive integer, "
+        + "and acts when the content changes.  Does not upload or compare at startup.",
       requiresArg: true,
       type: "number",
   }).
-  option("l", { describe: "only run snLint on specified file, don't upload", type: "boolean", }).
-  option("L", { describe: "only run snLint on specified file with HTML output", type: "boolean", }).
   option("n", { describe: "No syntax/lint check for *.js file", type: "boolean", }).
   option("q", {
       describe: "Quiet logging by logging only at level WARN and ERROR",
@@ -77,7 +85,7 @@ Honored environmental variables.  Either a or b variables are required:
   option("r", {
       describe:
         "Retrieve to stdout the instance script field value targeted by specified local file path."
-       + "  Beware that log messages may be intermixed with normal stdout, such as with -r switch.",
+       + "  Beware that log messages may be intermixed with normal stdout, such as with -v switch.",
       type: "boolean",
   }).
   option("R", {
@@ -85,14 +93,16 @@ Honored environmental variables.  Either a or b variables are required:
       "Same as -r switch except output with UNIX newlines instead of preserving instance-side EOLs",
       type: "boolean",
   }).
-  option("u", {
-      describe: "writes a skeleton 'uploadmap.txt' file to current directory",
+  option("v", {
+      describe: "Verbose request logging (without credentials)",
       type: "boolean",
   }).
   demandCommand(0, 1).
   alias("help", "h").
+  group(["e", "help", "u", "version"], "Help and setup:").
   version(getAppVersion(__dirname));
 const yargsDict = yargs.argv;
+const MAX_TIMER_MS = 2147483647;  // Node.js fires timers with longer periods continuously
 const progName = yargsDict.$0.replace(/^.*[\\/]/, "");
 const DEFAULT_CF_CMD_UNIX = "diff --color=always -U3 '%s' '%s'";
 const DEFAULT_CF_CMD_WIN = 'fc "%s" "%s"';
@@ -105,14 +115,10 @@ if (yargsDict.e) {
       "resources/SN_CF_COMMANDS-examples.txt"), "utf8"));
     process.exit(0);
 }
-let flmrCount = 0;
-if (yargsDict.l) flmrCount++;
-if (yargsDict.L) flmrCount++;
-if (yargsDict.m) flmrCount++;
-if (yargsDict.r) flmrCount++;
-if (yargsDict.R) flmrCount++;
-if (flmrCount > 1) {
-    console.error("Switches f, -F, -l, -L, -m , -r, -R are all mutually exclusive");
+// This must precede the derivation of any switch from another
+const usageProblem = findUsageProblem();
+if (usageProblem) {
+    console.error(usageProblem);
     yargs.showHelp();
     process.exit(9);
 }
@@ -135,14 +141,6 @@ if (yargsDict._.length < 1) {
 }
 
 let file, fileExt, fileHasCRs, comparatorCmd, lastChecksum;
-if (yargsDict.m) { // yargsDict.m value validation
-    if (isNaN(yargsDict.m) || !Number.isInteger(yargsDict.m)
-      || yargsDict.m <= 0) {
-        console.error(`Switch -m value not a positive integr: ${yargsDict.m}`);
-        yargs.showHelp();
-        process.exit(9);
-    }
-}
 const isUnixShell = process.env.SHELL !== undefined;
 const lintStrict = process.env.SN_LINT_STRICT !== undefined;
 let profile, instName, uploadEntry, localFileText;
@@ -152,27 +150,7 @@ const inFile = yargsDict._.shift();
 try {
     z.tuple([z.string()]).parse([inFile]);
     file = inFile;
-    instName = process.env.SN_DEVELOPER_INST;
-    profile = process.env.SN_CLI_PROFILE;
-    if (instName === "") instName = undefined;
-    if (profile === "") profile = undefined;
-    if (!instName && !profile)
-        throw new AppErr(
-          "You must set an environmental variable to specify the target ServiceNow instance.\n"
-          + "Either 'SN_DEVELOPER_INST' and 'SN_RESTAPI_SCOPE' or 'SN_CLI_PROFILE' "
-          + "(run -h for descriptions).");
-    if (instName && profile)
-        throw new AppErr(
-          "You must just one of env. vars 'SN_DEVELOPER_INST' and 'SN_CLI_PROFILE'.\n"
-          + "Unset one of them.");
-    if (instName) {
-        apiScope = process.env.SN_RESTAPI_SCOPE;
-        if (apiScope === undefined)
-            throw new AppErr("If env var 'SN_DEVELOPER_INST is set then you must also set "
-              + "'SN_RESTAPI_SCOPE' to REST API scope in the resource path (like 'acme')");
-        apiName = process.env.SN_RESTAPI_NAME;
-        if (apiName === undefined) apiName = "sndev";
-    }
+    if (!yargsDict.l) readTargetSettings();
     if (yargsDict.f || !yargsDict.r) {
         console.debug(`Checking local file '${file}'`);
         if (fs.existsSync(file)) {
@@ -223,6 +201,48 @@ if (yargsDict.m) {
     });
     rl.question(`Monitoring '${file}'.  Hit ENTER to exit.\n`,
       () => { rl.close(); process.exit(1); });
+}
+
+/**
+ * @returns description of what is wrong with the combination or values of switches, or undefined
+ */
+function findUsageProblem() {
+    const actions = ["f", "F", "l", "L", "r", "R"].filter(name => yargsDict[name]);
+    if (actions.length > 1)
+        return "Switches -f, -F, -l, -L, -r, -R are all mutually exclusive";
+    if ((yargsDict.l || yargsDict.L) && (yargsDict.n || yargsDict.c))
+        return "Switches -l and -L can't be used with -n or -c";
+    if (yargsDict.m === undefined) return undefined;
+    if (!Number.isInteger(yargsDict.m) || yargsDict.m < 1 || yargsDict.m > MAX_TIMER_MS)
+        return `Switch -m value is not an integer from 1 to ${MAX_TIMER_MS}: ${yargsDict.m}`;
+    return actions.length > 0 ? `Switch -m can't be used with -${actions[0]}` : undefined;
+}
+
+/**
+ * Sets the variables about the target instance, from the environment
+ */
+function readTargetSettings() {
+    instName = process.env.SN_DEVELOPER_INST;
+    profile = process.env.SN_CLI_PROFILE;
+    if (instName === "") instName = undefined;
+    if (profile === "") profile = undefined;
+    if (!instName && !profile)
+        throw new AppErr(
+          "You must set an environmental variable to specify the target ServiceNow instance.\n"
+          + "Either 'SN_DEVELOPER_INST' and 'SN_RESTAPI_SCOPE' or 'SN_CLI_PROFILE' "
+          + "(run -h for descriptions).");
+    if (instName && profile)
+        throw new AppErr(
+          "You must set just one of env. vars 'SN_DEVELOPER_INST' and 'SN_CLI_PROFILE'.\n"
+          + "Unset one of them.");
+    if (instName) {
+        apiScope = process.env.SN_RESTAPI_SCOPE;
+        if (apiScope === undefined)
+            throw new AppErr("If env var 'SN_DEVELOPER_INST' is set then you must also set "
+              + "'SN_RESTAPI_SCOPE' to REST API scope in the resource path (like 'acme')");
+        apiName = process.env.SN_RESTAPI_NAME;
+        if (apiName === undefined) apiName = "sndev";
+    }
 }
 
 async function responseHandler(response) {
