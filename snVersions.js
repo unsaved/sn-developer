@@ -197,21 +197,19 @@ if (verA === undefined) {
     let url, authOpts;  // These only used for SN_DEVELOPER_INST mode
     if (instName === "") instName = undefined;
     if (profile === "") profile = undefined;
-    if (instName && profile)
+    if (!instName && !profile)
         throw new AppErr(
           "You must set an environmental variable to specify the target ServiceNow instance.\n"
           + "Either 'SN_DEVELOPER_INST' to host name (like 'acmedev'), "
           + "or 'SN_CLI_PROFILE' to a ServiceNow CLI profile name");
-    if (!instName && !profile)
+    if (instName && profile)
         throw new AppErr(
-          "You must just one of env. vars 'SN_DEVELOPER_INST' and 'SN_CLI_PROFILE'.\n"
+          "You must set just one of env. vars 'SN_DEVELOPER_INST' and 'SN_CLI_PROFILE'.\n"
           + "Unset one of them.");
     if (!yargsDict.p) rcFile = new NetRC();
-    if (process.env.CF_COMMAND === undefined) {
-        comparatorCmd = isUnixShell ? DEFAULT_CF_CMD_UNIX : DEFAULT_CF_CMD_WIN;
-    } else {
-        comparatorCmd = process.env.CF_COMMAND;
-    }
+    // Up to 3.12.0 we honored only CF_COMMAND, contrary to the help
+    comparatorCmd = process.env.SN_CF_COMMAND ?? process.env.CF_COMMAND ??
+      (isUnixShell ? DEFAULT_CF_CMD_UNIX : DEFAULT_CF_CMD_WIN);
     console.debug("comparatorCmd", comparatorCmd);
 
     if ("VERSION_LIST_LIMIT" in process.env) {
