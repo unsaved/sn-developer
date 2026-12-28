@@ -129,7 +129,7 @@ Approved by Blaine on 2026-12-28.
 
 ## 5. Work steps
 
-Each step is one commit, with its tests. Status: steps 1 to 5 are implemented. Steps 4 and 5 share a commit because they rework the same functions.
+Each step is one commit, with its tests. Status: steps 1 to 8 are implemented. Steps 4 and 5 share a commit because they rework the same functions.
 
 | Step | Work | Defects | Packet cases |
 |---|---|---|---|
@@ -157,6 +157,13 @@ Use Node's built-in `node:test`, running the real scripts as child processes. No
 - **Lint:** the real plugin, plus a fake one for launch errors and signals.
 
 The scratch reproduction already used the first two this way. Test files are independent and run in parallel, with short poll periods. Ctrl-C needs a pseudo-terminal, so that test is skipped on Windows.
+
+**Added during implementation:** a monitor ignores a file that becomes empty, because empty source passes lint and an editor may be slow to write.
+
+**Open in other code:**
+
+- `mergeEslintHtml.js` of `eslint-plugin-sn` 3.21.0 matches "N errors" and "N warnings" but not "1 error" and "1 warning", so merged totals are too low. The rows are right. A `todo` test in `test/wrappers.test.js` reproduces it.
+- `npm run snLint` rejects `resources/update-wsop.js` for an unused `catch` variable (line 94). A fix should also go into the Update Set export.
 
 ## 7. Release and acceptance
 

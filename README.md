@@ -8,6 +8,8 @@ Major components
                 Can only be invoked for a single script.
 * **snMultiUpload**  Invokes snUpload with same switches (or none) for multiple files.
                 For sample switch -l you could run like:  snMultiUpload -l -- path/1.js sub/dir
+                Processes all of the files, then exits with 1 if any was rejected or failed.
+* **snLintHtmlReport**  Lints multiple files and writes one merged HTML report to stdout.
 * **snVersions**  Displays versions of records for the specified SN-version-tracked table;
                   or displays delta between two specified versions for specified field of the table.
 * **suxList**  Displays sys_update_xml records with the crucial attributes for the specified local
@@ -20,6 +22,8 @@ Major components
               The implementation component scriptlets are available in the ``resources`` subdirectory.
 
 ## Installation
+See [doc/release-notes.md](doc/release-notes.md) for what changes when you upgrade.
+
 To install globally (accessible to all npm projects):
 ```
     npm i -g @admc.com/sn-developer
@@ -157,7 +161,7 @@ once.
 To start managing a new source file with snUpload, it usually makes sense to
 1. Make sure it's covered correctly by your sneslintrc.json file.
    Add to overrides/files lists or whatever is necessary.
-1. Add an entry to ``updatemap.txt`` unless already covered by a regex entry
+1. Add an entry to ``uploadmap.txt`` unless already covered by a regex entry
 1. Assuming that you don't already have the starting script file locally, run
     ```
     snUpload -r path/to/script.js > path/to/script.js  # for global sn-developer installation
@@ -173,6 +177,41 @@ into dedicated subdirectories, then use one uploadmap RegExp entry per directory
 ```
     /^myapp[/]client[.]d[/][\w-]+[.]js$/ sys_ui_page client_script name < x_admc_jetlib all
 ```
+
+## Monitoring a file
+`snUpload -m 1000 path/to/script.js` checks the file every 1000 milliseconds, and lints and uploads
+it whenever its content has changed. Combine `-m` with
+
+* `-n` to upload without lint
+* `-c` to compare with the instance, without lint or upload
+* `-l` or `-L` to only lint. With `-L`, stdout gets one HTML document per change.
+
+Starting a monitor doesn't lint, compare or upload anything. What you saved before that is
+uploaded only when you save another change, or run `snUpload` without `-m`.
+
+| Event | Monitor |
+|---|---|
+| Lint rejects the source | Displays the findings, and continues |
+| File is missing or unreadable | Continues if it's back within about 2 seconds, otherwise stops |
+| File is empty | Warns and ignores that. Run without `-m` to upload an empty file |
+| Lint itself, sign-in, request or comparator fails | Stops |
+
+It never repeats an upload by itself. If it can't tell whether an upload took effect, it says so;
+then check the instance before you retry.
+
+Hit ENTER or Ctrl-C to stop. An operation in progress is completed first, unless you do that twice.
+
+## Exit values of snUpload
+
+| Value | Meaning |
+|---|---|
+| 0 | Success, or monitoring stopped with ENTER |
+| 2 | Lint rejected the source, so it wasn't uploaded |
+| 130 | Monitoring stopped with Ctrl-C |
+| Other | Failure |
+
+`snMultiUpload` exits with 1 if any file was rejected or failed. `snLintHtmlReport` exits with 0 for
+a complete report, even if that has findings, and writes no report if any file couldn't be linted.
 
 ## Invocation methods for Local Module Installations
 This section is true of bin scripts from any npm module non-global installation,
