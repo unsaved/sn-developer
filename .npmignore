@@ -18,3 +18,5 @@ local/
 /*.tgz
 /SDK-BUNDLE-PATCH.json
 /.sn-pack-state/
+/test/
+/doc/pre-nowsdk-enhancements-plan.md
