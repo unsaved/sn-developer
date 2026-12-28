@@ -5,11 +5,17 @@
 // SYNTAX:  snMultiUpload.js [-switches... --] inputFiles...
 // The reason for '--' is because we don't want this script to have very tight dependencies
 // on which snUpload switches take paired non-hyphen tokens.
+// Processes all of the files even if some fail.  Exit values:
+//   0   snUpload succeeded for every file
+//   1   snUpload rejected or failed for at least one file
+//   11  snMultiUpload itself failed
 
 const { AppErr, mkAppThrowableHandler } = require("@admc.com/apputil");
 const fs = require("fs");
 const path = require("path");
 const childProcess = require("child_process");
+const childFailure = require("./lib/childFailure");
+const { FILES_FAILED_STATUS, REJECTED_STATUS } = require("./lib/exitValues");
 const txtFilesToo = process.env.MULTI_UPLOAD_TXT_FILES;
 
 /**
@@ -60,6 +66,7 @@ try {
     // eslint-disable-next-line prefer-template
     //console.debug(files.length + " source file matches:\n" + files.join("\n"));
 
+    let failureCount = 0;
     files.forEach(file => {
         const uploadArgs = [path.join(__dirname, "snUpload.js")];
         if (passThruParams) Array.prototype.push.apply(uploadArgs, passThruParams);
@@ -67,9 +74,16 @@ try {
         //console.info(`Invocation with ${uploadArgs.length} params:\n` + uploadArgs.join("\n"));
         const returnObj =
           childProcess.spawnSync(process.execPath, uploadArgs, { stdio: "inherit" });
-        if (returnObj.status !== 0) console.error(
-          `snUpload invocation for '${file}' failed with exit value ${returnObj.status}`);
+        if (returnObj.status === 0) return;
+        failureCount++;
+        if (returnObj.status === REJECTED_STATUS) return;  // snUpload has already said so
+        console.error(`snUpload invocation for '${file}' failed.  ${
+          childFailure(returnObj) ?? `Exit value ${returnObj.status}`}`);
     });
+    if (failureCount > 0) {
+        console.error(`${failureCount} of ${files.length} files rejected or failed`);
+        process.exitCode = FILES_FAILED_STATUS;
+    }
 } catch (err) {
     mkAppThrowableHandler(11)(err);
 }

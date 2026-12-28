@@ -6,6 +6,8 @@ const { AppErr, mkAppThrowableHandler } = require("@admc.com/apputil");
 const fs = require("fs");
 const path = require("path");
 const childProcess = require("child_process"); // eslint-disable-line camelcase
+const childFailure = require("./lib/childFailure");
+const { REJECTED_STATUS } = require("./lib/exitValues");
 const pluginFile = require("./lib/pluginFile");
 
 /**
@@ -56,10 +58,12 @@ try {
     });
     // eslint-disable-next-line prefer-template
     //console.debug(files.length + " source file matches:\n" + files.join("\n"));
+    if (files.length < 1) throw new AppErr("Found no '*.js' files to lint");
     const workDir = fs.mkdtempSync(path.join(require("os").tmpdir(), "snLintHtmlReport."));
     let counter = 0;
     const mergeParams = [pluginFile("mergeEslintHtml.js")];
 
+    const failedFiles = [];
     files.forEach(file => {
         const outFile = path.join(workDir, `${++counter}.html`);
         const uploadArgs = [path.join(__dirname, "snUpload.js")];
@@ -68,12 +72,25 @@ try {
         //console.info(`Invocation with ${uploadArgs.length} params:\n` + uploadArgs.join("\n"));
         const returnObj =
           childProcess.spawnSync(process.execPath, uploadArgs,
-              { stdio: ["inherit", "pipe", "inherit"] });
-        if (returnObj.status !== 0) console.error(
-          `snUpload invocation for '${file}' failed with exit value ${returnObj.status}`);
+              { stdio: ["inherit", "pipe", "inherit"], maxBuffer: Infinity });
+        // Rejected source gives a complete report, which is just what we are here for
+        const failure = childFailure(returnObj) ??
+          ([0, REJECTED_STATUS].includes(returnObj.status) ? undefined :
+            `Exit value ${returnObj.status}`) ??
+          (/<[/]html>\s*$/.test(returnObj.stdout) ? undefined : "Incomplete HTML report");
+        if (failure) {
+            console.error(`Failed to lint '${file}'.  ${failure}`);
+            failedFiles.push(file);
+            return;
+        }
         fs.writeFileSync(outFile, returnObj.stdout);
         mergeParams.push(outFile);
     });
+    if (failedFiles.length > 0) {
+        fs.rmSync(workDir, { recursive: true, force: true });
+        throw new AppErr(`No report, because these files could not be linted:\n${
+          failedFiles.join("\n")}`);
+    }
     console.error(`WORKDIR: ${workDir}`);
     try {
         childProcess.execFileSync(process.execPath, mergeParams, { stdio: "inherit" });
