@@ -6,6 +6,7 @@ const { AppErr, mkAppThrowableHandler } = require("@admc.com/apputil");
 const fs = require("fs");
 const path = require("path");
 const childProcess = require("child_process"); // eslint-disable-line camelcase
+const pluginFile = require("./lib/pluginFile");
 
 /**
  * Skips directories matching .* and 'node_modules'
@@ -45,15 +46,6 @@ if (passThruEnd > -1) {
 passThruParams.unshift("-L");
 const files = [];
 try {
-    let mergerPath = path.join(__dirname, "../eslint-plugin-sn/mergeEslintHtml.js");
-    if (!fs.existsSync(mergerPath)) {
-        mergerPath = path.join(__dirname,
-          "node_modules/@admc.com/eslint-plugin-sn/mergeEslintHtml.js");
-        if (!fs.existsSync(mergerPath))
-            throw new Error("Installation consistency failure.  "
-              + "'mergeEslintHtml.js' from eslint-plugin-sn module not found.");
-    }
-
     args.forEach(inputNode => {
         if (!fs.existsSync(inputNode)) throw new AppErr(`'${inputNode}' does not exist`);
         if (fs.statSync(inputNode).isDirectory(inputNode)) {
@@ -66,7 +58,7 @@ try {
     //console.debug(files.length + " source file matches:\n" + files.join("\n"));
     const workDir = fs.mkdtempSync(path.join(require("os").tmpdir(), "snLintHtmlReport."));
     let counter = 0;
-    const mergeParams = [mergerPath];
+    const mergeParams = [pluginFile("mergeEslintHtml.js")];
 
     files.forEach(file => {
         const outFile = path.join(workDir, `${++counter}.html`);

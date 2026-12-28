@@ -129,7 +129,7 @@ Approved by Blaine on 2026-12-28.
 
 ## 5. Work steps
 
-Each step is one commit, with its tests. Status: step 1 is implemented.
+Each step is one commit, with its tests. Status: steps 1 and 2 are implemented.
 
 | Step | Work | Defects | Packet cases |
 |---|---|---|---|

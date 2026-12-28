@@ -15,6 +15,7 @@ const { AppErr, mkAppThrowableHandler, getAppVersion, NetRC, isPlainObject } =
     require("@admc.com/apputil");
 const { format } = require("util");
 const { patterns } = require("./lib/snJs");
+const childFailure = require("./lib/childFailure");
 const entities = require("entities");
 const path = require("path");
 
@@ -261,7 +262,8 @@ if (verA === undefined) {
           "-q", queryClauses.join("^"),
           "--fields=sys_id,sys_created_on,action,source,application,sys_created_by",
         ], { stdio: ["ignore", "pipe", "pipe"], });
-        if ("error" in pObj) throw new AppErr(`snc list invocation failure.\n${pObj.message}`);
+        const listFailure = childFailure(pObj);
+        if (listFailure) throw new AppErr(`snc list invocation failure.\n${listFailure}`);
         // Crappy 'snc' returns 0 even if it fails catastrophically, and (incredibly) writes fatal
         // error messages to stdout rather than stderr.  So we can't depend on .status or .stderr.
         if (pObj.status !== 0)  // Will probably never work with 'snc'
@@ -368,7 +370,8 @@ if (verA === undefined) {
           "-q", `sys_idIN${sysidA},${sysidB}`,
           "--fields=sys_created_on,payload",
         ], { stdio: ["ignore", "pipe", "pipe"], });
-        if ("error" in pObj) throw new AppErr(`snc payload invocation failure.\n${pObj.message}`);
+        const payloadFailure = childFailure(pObj);
+        if (payloadFailure) throw new AppErr(`snc payload invocation failure.\n${payloadFailure}`);
         // Crappy 'snc' returns 0 even if it fails catastrophically, and (incredibly) writes fatal
         // error messages to stdout rather than stderr.  So we can't depend on .status or .stderr.
         if (pObj.status !== 0)  // Will probably never work with 'snc'
@@ -418,7 +421,8 @@ if (verA === undefined) {
         shell: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
-    if ("error" in pObj) throw new AppErr(`Comparator invocation failure: ${pObj.message}`);
+    const cfFailure = childFailure(pObj);
+    if (cfFailure) throw new AppErr(`Comparator invocation failure: ${cfFailure}`);
     // Many of the comparators will return non-0 if the files differ, as
     // we intend.  So use stderr Buffer rather than .status to determine success.
     if (pObj.stderr.length > 0)  // eslint-disable-next-line prefer-template

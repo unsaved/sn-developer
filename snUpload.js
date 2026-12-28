@@ -9,6 +9,8 @@ const { Agent: HttpsAgent } = require("node:https");
 const { AppErr, mkAppThrowableHandler, getAppVersion, isPlainObject } =
   require("@admc.com/apputil");
 const UploadMap = require("./lib/UploadMap");
+const childFailure = require("./lib/childFailure");
+const pluginFile = require("./lib/pluginFile");
 const { format, stripVTControlCharacters } = require("util");
 const checksum = require("checksum");
 const path = require("path");
@@ -271,8 +273,9 @@ async function responseHandler(response) {
               "-t", uploadEntry.table,
               "--data", JSON.stringify(changes),
             ], { stdio: ["ignore", "pipe", "pipe"], });
-            if ("error" in pObj)
-                throw new AppErr(`snc fetch invocation failure.\n${pObj.message}`);
+            const updateFailure = childFailure(pObj);
+            if (updateFailure)
+                throw new AppErr(`snc update invocation failure.\n${updateFailure}`);
             // Crappy 'snc' returns 0 even if it fails catastrophically, and (incredibly) writes
             // fatal error messages to stdout rather than stderr.  So we can't depend on .status
             // or .stderr.
@@ -339,7 +342,8 @@ Due to this, we can't determine or display the delta.`);
         shell: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
-    if ("error" in pObj) throw new AppErr(`Comparator invocation failure: ${pObj.message}`);
+    const cfFailure = childFailure(pObj);
+    if (cfFailure) throw new AppErr(`Comparator invocation failure: ${cfFailure}`);
     // Many of the comparators will return non-0 if the files differ, as
     // we intend.  So use stderr Buffer rather than .status to determine success.
     if (pObj.stderr.length > 0)
@@ -354,16 +358,8 @@ function transfer() {
     const pseudoTable = MULTI_SCRIPT_TABLES.includes(uploadEntry.table)
       ? `${uploadEntry.table}.${uploadEntry.dataField}` : uploadEntry.table;
     if (!yargsDict.r && !yargsDict.n && !yargsDict.c && uploadEntry.doLint) {
-        let eslintPath = path.join(__dirname,
-              "node_modules/@admc.com/eslint-plugin-sn/snLint.js");
-        if (!fs.existsSync(eslintPath)) {
-            eslintPath = path.join(__dirname, "../eslint-plugin-sn/snLint.js");
-            if (!fs.existsSync(eslintPath))
-                throw new Error("Installation consistency failure.  "
-                  + "'snLint.js' from eslint-plugin-sn module not found.");
-        }
         const lintSnArgs = [
-            eslintPath,
+            pluginFile("snLint.js"),
             "-t",
             pseudoTable,
         ];
@@ -421,8 +417,9 @@ function transfer() {
           "-q", queryStrings.join("^"),
           `--fields=sys_id,${uploadEntry.dataField}`,
         ], { stdio: ["ignore", "pipe", "pipe"], });
-        if ("error" in pObj)
-            throw new AppErr(`snc fetch invocation failure.\n${pObj.message}`);
+        const fetchFailure = childFailure(pObj);
+        if (fetchFailure)
+            throw new AppErr(`snc fetch invocation failure.\n${fetchFailure}`);
         // Crappy 'snc' returns 0 even if it fails catastrophically, and (incredibly) writes
         // fatal error messages to stdout rather than stderr.  So we can't depend on .status
         // or .stderr.
