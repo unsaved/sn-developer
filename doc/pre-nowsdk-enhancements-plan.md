@@ -163,7 +163,7 @@ The scratch reproduction already used the first two this way. Test files are ind
 **Open in other code:**
 
 - `mergeEslintHtml.js` of `eslint-plugin-sn` 3.21.0 matches "N errors" and "N warnings" but not "1 error" and "1 warning", so merged totals are too low. The rows are right. A `todo` test in `test/wrappers.test.js` reproduces it.
-- `npm run snLint` rejects `resources/update-wsop.js` for an unused `catch` variable (line 94). A fix should also go into the Update Set export.
+- The Update Set export `resources/sn-developer_service-US.xml` has an older version of `resources/update-wsop.js`, which works the same. During the live check: upload the script with `snUpload`, test an upload through it, then export the Update Set again. Don't edit the XML by hand, because its records have payload hashes.
 
 ## 7. Release and acceptance
 

@@ -14,7 +14,7 @@ lists update set records, and runs SN-aware ESLint checks.
 ```bash
 npm run lint          # ESLint this project's own JS (not SN scriptlets)
 npm run snLint        # Lint the SN resource scriptlets via snLint
-npm test              # Tests, with a fake instance and SDK (no network access)
+npm test              # snLint, then tests with a fake instance and SDK (no network access)
 npm run lintHtml      # ESLint with HTML output to local/eslint.html
 npm run test:packaging # Isolated pack/publish/recovery verification; no external publication
 ```

@@ -91,7 +91,7 @@ try {
     } else {
         if (typeof e === "object" && e !== null && "message" in e) try {
             if (e.message) eMsg = String(e.message);  // eslint-disable-line max-depth
-        } catch (eNest) { } // eslint-disable-line no-empty
+        } catch (_dummyNest) { } // eslint-disable-line no-empty
         gs.logError("Caught: " + (eMsg === undefined ? String(e) : eMsg), fName);
         snErr.setStatus(500);
         snErr.setMessage(eMsg === undefined ? String(e) : eMsg);
