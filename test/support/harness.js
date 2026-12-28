@@ -51,7 +51,7 @@ function makeWorkArea(testContext) {
     Object.assign(baseEnv, {
         HOME: dir,
         USERPROFILE: dir,
-        NODE_OPTIONS: `--require ${quoted(supportFile("fakeAxios.js"))}`,
+        NODE_OPTIONS: `-r ${quoted(supportFile("fakeAxios.js"))}`,
         SN_CF_COMMAND:
           `${quoted(process.execPath)} ${quoted(supportFile("fakeComparator.js"))} "%s" "%s"`,
         SN_DEVELOPER_INST: "fakeinst",

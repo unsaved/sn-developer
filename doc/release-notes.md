@@ -1,6 +1,6 @@
 # Release notes
 
-## Next release
+## 3.12.1 (2026-12-28)
 
 ### What you may have to change
 
