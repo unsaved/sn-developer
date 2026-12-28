@@ -129,7 +129,7 @@ Approved by Blaine on 2026-12-28.
 
 ## 5. Work steps
 
-Each step is one commit, with its tests. Status: steps 1 to 3 are implemented, except that `-m` is still refused with `-l` and `-L` until step 5.
+Each step is one commit, with its tests. Status: steps 1 to 5 are implemented. Steps 4 and 5 share a commit because they rework the same functions.
 
 | Step | Work | Defects | Packet cases |
 |---|---|---|---|

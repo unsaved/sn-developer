@@ -2,6 +2,9 @@
 
 "use strict";
 
+// We never run two cycles at once, so nothing else can modify a cycle while we await
+/* eslint-disable require-atomic-updates */
+
 const fs = require("fs");
 const { z } = require("zod");
 const axios = require("axios");
@@ -12,7 +15,6 @@ const UploadMap = require("./lib/UploadMap");
 const childFailure = require("./lib/childFailure");
 const pluginFile = require("./lib/pluginFile");
 const { format, stripVTControlCharacters } = require("util");
-const checksum = require("checksum");
 const path = require("path");
 const os = require("os");
 const child_process = require("child_process"); // eslint-disable-line camelcase
@@ -31,7 +33,7 @@ const yargs = require("yargs")(process.argv.slice(2)).
   usage(`SYNTAX:
 $0 [-dnqv] [-m POLL_MS] file.ext        Lint and upload
 $0 -c [-dqv] [-m POLL_MS] file.ext      Compare
-$0 -l|L [-dq] file.ext                  Lint only
+$0 -l|L [-dq] [-m POLL_MS] file.ext     Lint only
 $0 -f|F|r|R [-dqv] file.ext             Fetch or retrieve
 $0 -e|h|u|--version
 Honored environmental variables.  Either a or b variables are required, except
@@ -44,7 +46,12 @@ for lint only:
     SN_DEVELOPER_SDK_DIR: Optional explicit SDK package directory (overrides local lookup)
     SN_LINT_STRICT:     If set (to anything) then snLint will be invoked with -r switch
   a SN_RESTAPI_SCOPE:   Scope of the WS Op upload resource path after '/api/'
-    SN_RESTAPI_NAME:    Name of the WS upload definition name.  Defaults to 'sndev'.`.
+    SN_RESTAPI_NAME:    Name of the WS upload definition name.  Defaults to 'sndev'.
+Exit values:
+    0    Success, or monitoring stopped with ENTER
+    2    Source rejected by lint, so not uploaded
+    130  Monitoring stopped with Ctrl-C
+    Others are failures.`.
         replace(/ /g, "\u2009")).
   option("e", {
       describe: "display Environment settings for different comparators",
@@ -73,7 +80,8 @@ for lint only:
   option("L", { describe: "Same as -l switch except with HTML output", type: "boolean", }).
   option("m", {
       describe: "Monitor the file.  Polls with this period in milliseconds, a positive integer, "
-        + "and acts when the content changes.  Does not upload or compare at startup.",
+        + "and acts when the content changes.  Does nothing at startup.  Rejected source does not "
+        + "stop monitoring, but failures do.  With -L, writes one HTML document per change.",
       requiresArg: true,
       type: "number",
   }).
@@ -104,10 +112,18 @@ for lint only:
 const yargsDict = yargs.argv;
 const MAX_TIMER_MS = 2147483647;  // Node.js fires timers with longer periods continuously
 const progName = yargsDict.$0.replace(/^.*[\\/]/, "");
+const REJECTED_STATUS = 2;
+const INTERRUPTED_STATUS = 130;
+const MAX_REJECTIONS_STATUS = 250;  // Higher snLint exit values mean that it didn't complete
+const READ_RETRY_DELAYS_MS = [1000, 1000];
+const SETTLE_MS = 100;
+// We can't have sent anything if we got one of these
+const NOT_SENT_CODES = ["EAI_AGAIN", "ECONNREFUSED", "ENOTFOUND"];
 const DEFAULT_CF_CMD_UNIX = "diff --color=always -U3 '%s' '%s'";
 const DEFAULT_CF_CMD_WIN = 'fc "%s" "%s"';
 
-if (!yargsDict.d) console.debug = () => {};
+// Never write debug messages to stdout, because that is for reports and retrieved content
+console.debug = yargsDict.d ? console.error : () => {};
 if (yargsDict.q) console.debug = console.log = console.info = () => {};
 
 if (yargsDict.e) {
@@ -140,10 +156,10 @@ if (yargsDict._.length < 1) {
     process.exit(9);
 }
 
-let file, fileExt, fileHasCRs, comparatorCmd, lastChecksum;
+let file, comparatorCmd;
 const isUnixShell = process.env.SHELL !== undefined;
 const lintStrict = process.env.SN_LINT_STRICT !== undefined;
-let profile, instName, uploadEntry, localFileText;
+let profile, instName, uploadEntry;
 let apiScope, apiName;  // Variables only used in SN_DEVELOPER_INST mode
 
 const inFile = yargsDict._.shift();
@@ -160,8 +176,6 @@ try {
             } catch (_dummyNestE) {
                 throw new AppErr(`Can't read file: [${file}]`);
             }
-            fileExt = file.replace(/.*[.]/, "");
-            if (fileExt === "") fileExt = null;
             if (process.env.SN_CF_COMMAND === undefined) {
                 comparatorCmd = isUnixShell ? DEFAULT_CF_CMD_UNIX : DEFAULT_CF_CMD_WIN;
             } else {
@@ -178,29 +192,214 @@ try {
         throw new AppErr(`You must add an entry for '${file}' in a 'uploadmap.txt' file.`);
     if (yargsDict.l && !uploadEntry.doLint) throw new AppErr(
       `Add sys_scope and lint_alt values for the '${file}' entry your 'uploadmap.txt' file.`);
-    if (yargsDict.m) {
-        lastChecksum = checksum(fs.readFileSync(file, "utf8"));
-        if (!lastChecksum) throw new Error("Assertion failed.  First checksum empty.");
-        setInterval(() => {
-            try {
-                transfer();
-            } catch (err) {
-                mkAppThrowableHandler(10)(err);
-            }
-        }, yargsDict.m);
-    } else {
-        transfer();
-    }
 } catch (err) {
-   mkAppThrowableHandler(10)(err);
+    mkAppThrowableHandler(10)(err);
 }
-if (yargsDict.m) {
-    const rl = require("readline").createInterface({
-        input: process.stdin,
-        output: process.stdout
+
+// Members are only for monitoring.  'wake' ends the current pause.
+const stopping = { status: undefined, wake: () => {} };
+let currentCycle;  // Undefined when no cycle is active
+if (yargsDict.m) monitor().then(exitAfterOutput, err => fail(err, currentCycle));
+else runOnce();
+
+async function runOnce() {
+    let cycle;
+    try {
+        // Only for fetch and retrieve may the file be missing
+        cycle = newCycle(yargsDict.r && !fs.existsSync(file) ? undefined : fs.readFileSync(file));
+        if (!await runCycle(cycle)) process.exitCode = REJECTED_STATUS;
+    } catch (err) {
+        fail(err, cycle);
+    }
+}
+
+/**
+ * Runs one full cycle at a time for as long as the file changes, until user stops us
+ *
+ * @returns Promise for the exit status.  Rejects upon failure.
+ */
+async function monitor() {
+    let evaluated = fs.readFileSync(file);  // Content that we have already seen, not uploaded
+    process.stdin.on("data", data => { if (data.includes("\n")) requestStop(0); });
+    process.on("SIGINT", () => requestStop(INTERRUPTED_STATUS));
+    console.error(`Monitoring '${file}'.  Hit ENTER to exit.`);
+    while (await pause(yargsDict.m)) {
+        const bytes = await readSettledFile(evaluated);
+        if (!bytes || bytes.equals(evaluated)) continue;
+        evaluated = bytes;
+        currentCycle = newCycle(bytes);
+        if (!await runCycle(currentCycle)) console.error(`Still monitoring '${file}'.`);
+        currentCycle = undefined;
+    }
+    return stopping.status;
+}
+
+/**
+ * The first request lets the current cycle finish.  The second doesn't.
+ */
+function requestStop(status) {
+    if (stopping.status === undefined) {
+        stopping.status = status;
+        if (currentCycle) console.error("Stopping after the current operation.");
+        stopping.wake();
+        return;
+    }
+    if (currentCycle) console.error(["Stopped without waiting for the current operation.",
+      ...uploadAdvice(currentCycle)].join("\n"));
+    process.exit(INTERRUPTED_STATUS);
+}
+
+/**
+ * @returns Promise for whether to continue, false if user wants to stop
+ */
+async function pause(milliseconds) {
+    if (stopping.status === undefined) await new Promise(resolve => {
+        const timer = setTimeout(resolve, milliseconds);
+        stopping.wake = () => { clearTimeout(timer); resolve(); };
     });
-    rl.question(`Monitoring '${file}'.  Hit ENTER to exit.\n`,
-      () => { rl.close(); process.exit(1); });
+    return stopping.status === undefined;
+}
+
+/**
+ * An editor may be writing the file when we read it.  So if the file has changed then we read it
+ * until it stays the same.
+ *
+ * @returns Promise for Buffer, or for undefined if user wants to stop
+ */
+async function readSettledFile(knownBytes) {
+    let bytes = await readFileWithRetries();
+    while (bytes && !bytes.equals(knownBytes)) {
+        if (!await pause(SETTLE_MS)) return undefined;
+        const nextBytes = await readFileWithRetries();
+        if (nextBytes?.equals(bytes)) return bytes;
+        bytes = nextBytes;
+    }
+    return bytes;
+}
+
+/**
+ * Editors and network drives can make a file unavailable for a moment
+ *
+ * @returns Promise for Buffer, or for undefined if user wants to stop
+ */
+async function readFileWithRetries() {
+    for (const delay of READ_RETRY_DELAYS_MS) {
+        try {
+            return fs.readFileSync(file);
+        } catch (readE) {
+            console.debug(`Will retry: ${readE.message}`);
+        }
+        if (!await pause(delay)) return undefined;
+    }
+    try {
+        return fs.readFileSync(file);
+    } catch (readE) {
+        throw new AppErr(`Can't read monitored file '${file}': ${readE.message}`);
+    }
+}
+
+/**
+ * Everything that a cycle does with the local file must use this, and not read the file again,
+ * so that what we upload and compare is what we linted.
+ *
+ * @param bytes Buffer with file content, or undefined if there is no local file
+ */
+function newCycle(bytes) {
+    const text = bytes?.toString("utf8");
+    // If there is no local file then this is about what we INTEND to write
+    const hasCRs = text === undefined ? !yargsDict.R && os.EOL === "\r\n" : text.includes("\r");
+    return {
+        bytes,
+        text,
+        hasCRs,
+        // Always has \r\n and no final line delimiter
+        payload: (hasCRs ? text : text?.replace(/\n/g, "\r\n"))?.replace(/\r\n$/, ""),
+        upload: undefined,  // "sent" while outcome is unknown, "done" once instance confirmed it
+        failureStatus: 10,  // Exit value for if this cycle fails
+    };
+}
+
+/**
+ * @returns Promise for whether the source was accepted
+ */
+async function runCycle(cycle) {
+    if (!yargsDict.r && !yargsDict.n && !yargsDict.c && uploadEntry.doLint) {
+        if (!lint(cycle.bytes)) {
+            console.error(`Source of '${file}' rejected.${yargsDict.l ? "" : "  Not uploaded."}`);
+            return false;
+        }
+        console.warn("ESLint success");  // Warn level so does not intermix with stdout
+    }
+    if (!yargsDict.l) await transfer(cycle);
+    return true;
+}
+
+/**
+ * Lints the given content, which snLint labels as 'file'
+ *
+ * @returns boolean for whether the source was accepted
+ * @throws if lint didn't complete
+ */
+function lint(bytes) {
+    const pseudoTable = MULTI_SCRIPT_TABLES.includes(uploadEntry.table)
+      ? `${uploadEntry.table}.${uploadEntry.dataField}` : uploadEntry.table;
+    const lintSnArgs = [
+        pluginFile("snLint.js"),
+        "-p",
+        "-t",
+        pseudoTable,
+    ];
+    if (lintStrict) lintSnArgs.push("-r");
+    if (yargsDict.L) lintSnArgs.push("-H");
+    if (yargsDict.d) lintSnArgs.push("-d");
+    if (uploadEntry.lintAlt) {
+        lintSnArgs.push("-a");
+        lintSnArgs.push(uploadEntry.lintAlt);
+    }
+    lintSnArgs.push(file);
+    // eslint-disable-next-line camelcase
+    const result = child_process.spawnSync(process.execPath, lintSnArgs,
+      { input: bytes, stdio: ["pipe", "inherit", "inherit"] });
+    // If snLint gave up before reading its input then its exit value says more than the error
+    const exitedByItself = Number.isInteger(result.status) && result.error?.code === "EPIPE";
+    const failure = exitedByItself ? undefined : childFailure(result);
+    // With -p switch, exit value of snLint is the number of findings
+    if (failure || result.status > MAX_REJECTIONS_STATUS)
+        throw new AppErr(`Lint did not complete.  ${failure || `Exit value ${result.status}`}`);
+    return result.status === 0;
+}
+
+/**
+ * Reports the error and exits
+ */
+function fail(err, cycle) {
+    mkAppThrowableHandler()(err);
+    for (const line of cycle ? uploadAdvice(cycle) : []) console.error(line);
+    if (yargsDict.m) {
+        console.error(`No longer monitoring '${file}'.`);
+        if (cycle && !yargsDict.c && !yargsDict.l && cycle.upload !== "done") console.error(
+          "Restarting will not upload what you have already saved.  Run once without -m for that.");
+    }
+    // Ctrl-C also interrupts our child processes, so give its handler the chance to run
+    setTimeout(() => exitAfterOutput(stopping.status === INTERRUPTED_STATUS ?
+      INTERRUPTED_STATUS : cycle?.failureStatus ?? 10), 50);
+}
+
+/**
+ * @returns Array of lines about what became of the upload, if there is anything to say
+ */
+function uploadAdvice({ upload }) {
+    if (upload === "done") return ["The upload itself succeeded.  Only a later step failed."];
+    if (upload === "sent") return ["The upload was sent, but we don't know whether it took effect."
+      + "  Check the instance before you retry."];
+    return [];
+}
+
+/**
+ * Exits once stdout and stderr have been written, which process.exit() does not wait for
+ */
+function exitAfterOutput(status) {
+    process.stdout.write("", () => process.stderr.write("", () => process.exit(status)));
 }
 
 /**
@@ -215,7 +414,8 @@ function findUsageProblem() {
     if (yargsDict.m === undefined) return undefined;
     if (!Number.isInteger(yargsDict.m) || yargsDict.m < 1 || yargsDict.m > MAX_TIMER_MS)
         return `Switch -m value is not an integer from 1 to ${MAX_TIMER_MS}: ${yargsDict.m}`;
-    return actions.length > 0 ? `Switch -m can't be used with -${actions[0]}` : undefined;
+    const remoteAction = actions.find(name => !/l/i.test(name));
+    return remoteAction ? `Switch -m can't be used with -${remoteAction}` : undefined;
 }
 
 /**
@@ -245,7 +445,11 @@ function readTargetSettings() {
     }
 }
 
-async function responseHandler(response) {
+/**
+ * Displays or saves what we got from the instance, and in 'snc' mode also uploads
+ */
+async function responseHandler(response, cycle) {
+    const { hasCRs } = cycle;
     let prevRevData, prevDataHasCRs;
     let sysId;  // Variables only used in SN_CLI_PROFILE mode
     if (profile && typeof response === "object" && Array.isArray(response.result)
@@ -272,15 +476,16 @@ async function responseHandler(response) {
           `Object from server has ${typeof prevRevData} instead of string content`);
         prevDataHasCRs = prevRevData.includes("\r");
         if (yargsDict.r) {
-            if (prevDataHasCRs && !fileHasCRs) prevRevData = prevRevData.replace(/\r/g, "");
+            if (prevDataHasCRs && !hasCRs) prevRevData = prevRevData.replace(/\r/g, "");
             if (!yargsDict.f) {
-                process.stdout.write(`${prevRevData}${fileHasCRs ? "\r\n" : "\n"}`);
+                process.stdout.write(`${prevRevData}${hasCRs ? "\r\n" : "\n"}`);
                 return;
             }
         }
         if (profile && !yargsDict.r && !yargsDict.c) {  // Execute update
             const changes = {};
-            changes[uploadEntry.dataField] = localFileText;
+            changes[uploadEntry.dataField] = cycle.payload;
+            cycle.upload = "sent";
             const pObj = require("child_process").spawnSync("snc", [
               "-p",
               profile,
@@ -294,6 +499,7 @@ async function responseHandler(response) {
               "--data", JSON.stringify(changes),
             ], { stdio: ["ignore", "pipe", "pipe"], });
             const updateFailure = childFailure(pObj);
+            if (pObj.error?.code === "ENOENT") cycle.upload = undefined;
             if (updateFailure)
                 throw new AppErr(`snc update invocation failure.\n${updateFailure}`);
             // Crappy 'snc' returns 0 even if it fails catastrophically, and (incredibly) writes
@@ -315,10 +521,13 @@ ${pObj.stdout.toString("utf8")}`);
 ${pObj.stdout.toString("utf8")}`);
             }
             //console.debug(uResponse);
-            if (typeof uResponse === "object" && "error" in uResponse)
+            if (typeof uResponse === "object" && "error" in uResponse) {
+                cycle.upload = undefined;
                 throw new AppErr(
                   `snc failure for fetch request\n${JSON.stringify(uResponse.error, null, 2)}`);
+            }
             z.object({result: z.object({}).passthrough()}).parse(uResponse);
+            cycle.upload = "done";
         }
     } else {
         //Can't use validate because retrieval of JSON sys property SOMETIMES gets as an object:
@@ -334,89 +543,83 @@ Due to this, we can't determine or display the delta.`);
     }
     if (typeof prevDataHasCRs !== "boolean")
         throw new Error("Assertion failed.  Variable 'prevDataHasCRs' is undefined");
-    // fileHasCRs has obvious meaning if 'file' exists.  If not then we INTEND to have CRs.
-    if (typeof fileHasCRs !== "boolean")
-        throw new Error("Assertion failed.  Variable 'fileHasCRs' is undefined");
     console.debug("Received", prevRevData);
-    const prevRevFile = yargsDict.f && !fs.existsSync(file) ? file : format("%s-%i.%s",
-      path.join(os.tmpdir(), progName.replace(/[.][^.]*$/, "")),
-      process.pid, fileExt === null ? "txt" : fileExt);
-    if (fileHasCRs) {
+    if (hasCRs) {
         if (!prevDataHasCRs) prevRevData = prevRevData.replace(/\n/g, "\r\n");
     } else if (prevDataHasCRs) prevRevData = prevRevData.replace(/\r/g, "");
-    console.debug("Writing prevRevFile file:", prevRevFile);
-    fs.writeFileSync(prevRevFile, `${prevRevData}${fileHasCRs ? "\r\n" : "\n"}`);
-    if (!comparatorCmd) return;  // get this if yargsDict.f and 'file' does not exist
-    // If -f mode then check for no-change
-    // It's just easier to compare the same files we would comparatorCmd rather than transform
-    // yet again to compare in memory.
-    if (yargsDict.f && fs.readFileSync(file, "utf8") === fs.readFileSync(prevRevFile, "utf8")) {
-        fs.unlinkSync(prevRevFile);
-        console.info("No change");
-        return;
+    prevRevData = `${prevRevData}${hasCRs ? "\r\n" : "\n"}`;
+    if (yargsDict.f) {
+        if (!cycle.bytes) {
+            // "wx" because we must not overwrite, even if somebody just created the file
+            fs.writeFileSync(file, prevRevData, { flag: "wx" });
+            return;
+        }
+        if (cycle.text === prevRevData) {
+            console.info("No change");
+            return;
+        }
     }
-
-    console.info(`Executing: ${comparatorCmd}`, prevRevFile, path.normalize(file));
-    const pObj = child_process.spawnSync(  // eslint-disable-line camelcase
-      format(comparatorCmd, prevRevFile, path.normalize(file)), {
-        shell: true,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    const cfFailure = childFailure(pObj);
-    if (cfFailure) throw new AppErr(`Comparator invocation failure: ${cfFailure}`);
-    // Many of the comparators will return non-0 if the files differ, as
-    // we intend.  So use stderr Buffer rather than .status to determine success.
-    if (pObj.stderr.length > 0)
-        console.error(`Did the comparator fail?\n${pObj.stderr.toString("utf8")}`);
-    console.info(pObj.stdout.toString("utf8"));
+    compare(prevRevData, cycle.bytes);
     if (yargsDict.f) console.error(
       `If you wish to overwrite local file '${file}' then remove it yourself and re-run.`);
-    fs.unlinkSync(prevRevFile);
 }
 
-function transfer() {
-    const pseudoTable = MULTI_SCRIPT_TABLES.includes(uploadEntry.table)
-      ? `${uploadEntry.table}.${uploadEntry.dataField}` : uploadEntry.table;
-    if (!yargsDict.r && !yargsDict.n && !yargsDict.c && uploadEntry.doLint) {
-        const lintSnArgs = [
-            pluginFile("snLint.js"),
-            "-t",
-            pseudoTable,
-        ];
-        if (lintStrict) lintSnArgs.push("-r");
-        if (yargsDict.L) lintSnArgs.push("-H");
-        if (yargsDict.d) lintSnArgs.push("-d");
-        if (uploadEntry.lintAlt) {
-            lintSnArgs.push("-a");
-            lintSnArgs.push(uploadEntry.lintAlt);
+/**
+ * Runs the comparator on the remote content and the local content of this cycle
+ */
+function compare(remoteText, localBytes) {
+    const tmpPrefix = path.join(os.tmpdir(),
+      `${progName.replace(/[.][^.]*$/, "")}-${process.pid}`);
+    const tmpSuffix = path.extname(file) || ".txt";
+    const prevRevFile = `${tmpPrefix}${tmpSuffix}`;
+    const snapshotFile = `${tmpPrefix}-local${tmpSuffix}`;
+    try {
+        console.debug("Writing prevRevFile file:", prevRevFile);
+        fs.writeFileSync(prevRevFile, remoteText);
+        // Some people edit the local file in their comparator, so use a copy only if we have to
+        let localFile = path.normalize(file);
+        if (!isFileContent(localBytes)) {
+            console.warn(`'${file}' has changed again.  Comparing a copy of what we read before.`);
+            localFile = snapshotFile;
+            fs.writeFileSync(snapshotFile, localBytes);
         }
-        lintSnArgs.push(file);
-        try {
-            // eslint-disable-next-line camelcase
-            child_process.execFileSync(process.execPath, lintSnArgs, { stdio: "inherit" });
-        } catch (_dummyNext) {
-            throw new AppErr("Lint check failed");
+        console.info(`Executing: ${comparatorCmd}`, prevRevFile, localFile);
+        const pObj = child_process.spawnSync(  // eslint-disable-line camelcase
+          format(comparatorCmd, prevRevFile, localFile), {
+            shell: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+        const cfFailure = childFailure(pObj);
+        if (cfFailure) throw new AppErr(`Comparator invocation failure: ${cfFailure}`);
+        // Many of the comparators will return non-0 if the files differ, as
+        // we intend.  So use stderr Buffer rather than .status to determine success.
+        if (pObj.stderr.length > 0)
+            console.error(`Did the comparator fail?\n${pObj.stderr.toString("utf8")}`);
+        console.info(pObj.stdout.toString("utf8"));
+    } finally {
+        for (const tmpFile of [prevRevFile, snapshotFile]) try {
+            fs.rmSync(tmpFile, { force: true });
+        } catch (rmE) {
+            console.warn(`Failed to remove temporary file: ${rmE.message}`);
         }
-        console.warn("ESLint success");  // Warn level so does not intermix with stdout
-        if (yargsDict.l) return;
     }
+}
 
-    if (fs.existsSync(file)) {
-        // localFileText will always have \r\n and no final line delimiter
-        localFileText = fs.readFileSync(file, "utf8");
-        if (lastChecksum) {
-            // Only and always runs when in monitor mode
-            const newChecksum = checksum(localFileText);
-            if (newChecksum === lastChecksum) return;
-            lastChecksum = newChecksum;
-        }
-        fileHasCRs = localFileText.includes("\r");
-        if (!fileHasCRs) localFileText = localFileText.replace(/\n/g, "\r\n");
-        if (localFileText.endsWith("\r\n")) localFileText = localFileText.slice(0, -2);
-    } else {
-        fileHasCRs = yargsDict.R ? false : os.EOL === "\r\n";
+/**
+ * @returns boolean for whether the local file still has the given content
+ */
+function isFileContent(bytes) {
+    try {
+        return fs.readFileSync(file).equals(bytes);
+    } catch (_dummyReadE) {
+        return false;
     }
+}
 
+/**
+ * Does the remote work of a cycle.  Resolves when all of it is finished, including the comparison.
+ */
+async function transfer(cycle) {
     const queryStrings = [];
     for (let i = 0; i < uploadEntry.keyFields.length; i++)
         queryStrings.push(`${uploadEntry.keyFields[i]}=${uploadEntry.keyValues[i]}`);
@@ -462,7 +665,8 @@ ${pObj.stdout.toString("utf8")}`);
         if (typeof response === "object" && "error" in response) throw new AppErr(
           `snc failure for fetch request\n${JSON.stringify(response.error, null, 2)}`);
         //validate(response, { result: "object[]" });
-        responseHandler(response);
+        cycle.failureStatus = 1;
+        await responseHandler(response, cycle);
     } else {
         const instanceUrl = `https://${instName}.service-now.com`;
         const apiPath = yargsDict.r || yargsDict.c ?
@@ -638,35 +842,41 @@ ${loginCommand}`);
                 method: opts.method,
                 params: opts.params,
             }); // Warn level so does not intermix with stdout; never log authOpts.
-        if (!yargsDict.r && !yargsDict.c) opts.data = { "content": localFileText };
-        axios({...opts, ...authOpts}).
-          then(responseHandler).
-          catch(e => {
-              if (!axios.isAxiosError(e)) {
-                  mkAppThrowableHandler(1)(e);
-                  return;
-              }
-              const responseData = e.response?.data;
-              const serverMessage = typeof responseData === "string" ? responseData :
-                [responseData?.error?.message, responseData?.error?.detail].
-                  filter(value => typeof value === "string").join("\n");
-              const responseInfo = e.response ?
-                `Response: HTTP ${e.response.status}; server=${
-                  e.response.headers?.server || "unspecified"}; content-type=${
-                  e.response.headers?.["content-type"] || "unspecified"}` : "";
-              const failureMessage = e.response?.status === 401 ?
-                `OAuth authorization was rejected by '${instName}'.
+        if (!yargsDict.r && !yargsDict.c) opts.data = { "content": cycle.payload };
+        const isUpload = !yargsDict.r && !yargsDict.c;
+        let response;
+        cycle.failureStatus = 1;
+        if (isUpload) cycle.upload = "sent";
+        try {
+            response = await axios({...opts, ...authOpts});
+        } catch (e) {
+            if (!axios.isAxiosError(e)) throw e;
+            // A gateway may give a 5xx status even though the instance did the work
+            if (NOT_SENT_CODES.includes(e.code) || e.response?.status < 500)
+                cycle.upload = undefined;
+            const responseData = e.response?.data;
+            const serverMessage = typeof responseData === "string" ? responseData :
+              [responseData?.error?.message, responseData?.error?.detail].
+                filter(value => typeof value === "string").join("\n");
+            const responseInfo = e.response ?
+              `Response: HTTP ${e.response.status}; server=${
+                e.response.headers?.server || "unspecified"}; content-type=${
+                e.response.headers?.["content-type"] || "unspecified"}` : "";
+            const failureMessage = e.response?.status === 401 ?
+              `OAuth authorization was rejected by '${instName}'.
 Sign in, then rerun the operation:
 ${loginCommand}` : `Request to '${instName}' failed: ${e.message}
 ${responseInfo}
 ${serverMessage}`;
-              // Redact before truncation; never pass Axios config/request objects to logging.
-              mkAppThrowableHandler(1)(new AppErr(stripVTControlCharacters(failureMessage).
-                replaceAll(bearerToken, "[redacted]").
-                replace(/\b(Bearer|Basic)\s+\S+/gi, "$1 [redacted]").
-                replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[redacted]@").
-                replace(/\b([\w-]*token|client_secret|password)(["']?\s*[:=]\s*)\S+/gi,
-                  "$1$2[redacted]").slice(0, 2000)));
-          });
+            // Redact before truncation; never pass Axios config/request objects to logging.
+            throw new AppErr(stripVTControlCharacters(failureMessage).
+              replaceAll(bearerToken, "[redacted]").
+              replace(/\b(Bearer|Basic)\s+\S+/gi, "$1 [redacted]").
+              replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[redacted]@").
+              replace(/\b([\w-]*token|client_secret|password)(["']?\s*[:=]\s*)\S+/gi,
+                "$1$2[redacted]").slice(0, 2000));
+        }
+        if (isUpload) cycle.upload = "done";
+        await responseHandler(response, cycle);
     }
 }

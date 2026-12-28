@@ -52,7 +52,7 @@ describe("snUpload switches", { concurrency: 2 }, () => {
             assert.equal(accepted.status, 0, accepted.stderr);
             const rejected =
               await run("snUpload.js", [action, "src/RuleError.js"], { env: NO_TARGET });
-            assert.notEqual(rejected.status, 0);
+            assert.equal(rejected.status, 2);
             assert.match(rejected.stdout, report);
         });
 

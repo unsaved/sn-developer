@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const { describe, test } = require("node:test");
-const { makeWorkArea, SOURCES } = require("./support/harness");
+const { makeWorkArea, SOURCES, until } = require("./support/harness");
 
 const uploaded = name => SOURCES[name].trimEnd();  // Final line delimiter isn't uploaded
 
@@ -29,7 +29,7 @@ describe("one-shot snUpload", { concurrency: 4 }, () => {
         test(`doesn't upload ${name}`, async t => {
             const { run, requests } = makeWorkArea(t);
             const { status, stdout } = await run("snUpload.js", [name]);
-            assert.notEqual(status, 0);
+            assert.equal(status, 2);
             assert.match(stdout, /✖ \d+ problem/);
             assert.deepEqual(requests(), []);
         });
@@ -89,6 +89,58 @@ describe("one-shot snUpload", { concurrency: 4 }, () => {
           { http: { remote: "new content" } });
         assert.equal(status, 0);
         assert.equal(fs.readFileSync(file, "utf8"), "old content\n");
+    });
+
+    test("a lint run that fails isn't a rejection", async t => {
+        const { dir, run, requests } = makeWorkArea(t);
+        fs.unlinkSync(path.join(dir, "sneslintrc.json"));
+        const { status, stderr } = await run("snUpload.js", ["src/Good.js"]);
+        assert.equal(status, 10);
+        assert.match(stderr, /'sneslintrc.json' does not exist/);
+        assert.match(stderr, /Lint did not complete[.] {2}Exit value 254/);
+        assert.deepEqual(requests(), []);
+    });
+
+    test("strict mode rejects warnings", async t => {
+        const { dir, run, requests } = makeWorkArea(t);
+        fs.writeFileSync(path.join(dir, "src/Good.js"),
+          `/* eslint no-warning-comments: "warn" */\n// TODO\n${SOURCES["src/Good.js"]}`);
+        assert.equal((await run("snUpload.js", ["-l", "src/Good.js"])).status, 0);
+        const { status } =
+          await run("snUpload.js", ["src/Good.js"], { env: { SN_LINT_STRICT: "1" } });
+        assert.equal(status, 2);
+        assert.deepEqual(requests(), []);
+    });
+
+    test("compares what it uploaded, even if the file changes meanwhile", async t => {
+        const { dir, start, requests } = makeWorkArea(t);
+        const { done } = start("snUpload.js", ["src/Good.js"], { http: { delay: 500 } });
+        await until("request", () => requests().length > 0);
+        fs.writeFileSync(path.join(dir, "src/Good.js"), "newer content\n");
+        const { status, stdout } = await done;
+        assert.equal(status, 0);
+        assert(stdout.includes(JSON.stringify(SOURCES["src/Good.js"])), stdout);
+        assert(!stdout.includes("newer content"), stdout);
+    });
+
+    test("-L -d keeps debug messages out of the HTML", async t => {
+        const { run } = makeWorkArea(t);
+        const { status, stdout, stderr } = await run("snUpload.js", ["-L", "-d", "src/Good.js"]);
+        assert.equal(status, 0);
+        assert.match(stdout, /^<!DOCTYPE html>/);
+        assert.match(stderr, /Checking local file/);
+    });
+
+    for (const [http, message] of [
+        [{ status: 409 }, undefined],
+        [{ errorCode: "ENOTFOUND" }, undefined],
+        [{ status: 504 }, /we don't know whether it took effect/],
+        [{ errorCode: "ECONNRESET" }, /we don't know whether it took effect/],
+    ]) test(`says if the outcome is unknown: ${JSON.stringify(http)}`, async t => {
+        const { run } = makeWorkArea(t);
+        const { stderr } = await run("snUpload.js", ["-n", "src/Good.js"], { http });
+        if (message) assert.match(stderr, message);
+        else assert.doesNotMatch(stderr, /took effect/);
     });
 
     for (const http of [{ status: 409 }, { status: 401 }, { errorCode: "ECONNRESET" }])

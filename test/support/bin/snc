@@ -1,0 +1,16 @@
+#!/usr/bin/env node
+
+"use strict";
+
+// Stands in for ServiceNow CLI.  Like the real one, it exits with 0 even if it fails.
+// Env variable SN_TEST_SNC_UPDATE is what to output for an update.
+const fs = require("fs");
+const args = process.argv.slice(2);
+const method = args.includes("update") ? "update" : "query";
+const data = args[args.indexOf("--data") + 1];
+fs.appendFileSync(process.env.SN_TEST_REQUEST_LOG, `${JSON.stringify({
+    event: "request", method, content: method === "update" ? JSON.parse(data).script : undefined,
+})}\n`);
+console.info(method === "query" ?
+  '{"result": [{"sys_id": "fakeId", "script": "old content"}]}' :
+  process.env.SN_TEST_SNC_UPDATE || JSON.stringify({ result: {} }));

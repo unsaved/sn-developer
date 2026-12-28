@@ -90,12 +90,26 @@ function makeWorkArea(testContext) {
         return done;
     };
 
-    /** @returns Array of what was sent to the fake instance */
-    const requests = () => fs.existsSync(requestLog) ? fs.readFileSync(requestLog, "utf8").
-      trim().split("\n").map(line => JSON.parse(line)).
-      filter(({ event }) => event === "request") : [];
+    /** @returns Array of the requests to and responses from the fake instance, in order */
+    const events = () => fs.existsSync(requestLog) ? fs.readFileSync(requestLog, "utf8").
+      trim().split("\n").map(line => JSON.parse(line)) : [];
 
-    return { dir, start, run, requests };
+    /** @returns Array of what was sent to the fake instance */
+    const requests = () => events().filter(({ event }) => event === "request");
+
+    return { dir, start, run, events, requests };
 }
 
-module.exports = { makeWorkArea, pluginDir, projectDir, SOURCES };
+/** Resolves after the given time */
+const sleep = milliseconds => new Promise(resolve => { setTimeout(resolve, milliseconds); });
+
+/** Resolves once the function returns something truthy */
+const until = async (description, isDone) => {
+    const deadline = Date.now() + 20000;
+    while (!isDone()) {
+        if (Date.now() > deadline) throw new Error(`Timed out waiting for: ${description}`);
+        await sleep(20);
+    }
+};
+
+module.exports = { makeWorkArea, pluginDir, projectDir, sleep, SOURCES, until };
