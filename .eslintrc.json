@@ -4,7 +4,7 @@
   "env": { "es2022": true, "node": true },
   "extends": "eslint:recommended",
   "parserOptions": { "ecmaVersion": "latest" },
-  "ignorePatterns": ["resources/*.js"],
+  "ignorePatterns": ["resources/*.js", "local/"],
   "overrides": [
     { "files": ["scripts/*.mjs"], "parserOptions": { "sourceType": "module" } }
   ],

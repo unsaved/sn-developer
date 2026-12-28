@@ -11,10 +11,10 @@
     "snLintHtmlReport": "snLintHtmlReport.js"
   },
   "scripts": {
-    "lint": "eslint",
+    "lint": "eslint . test/support/bin/snc",
     "test": "npm run snLint && node --test \"test/*.test.js\"",
     "upload": "snUpload.js",
-    "lintHtml": "eslint -f html -o local/eslint.html",
+    "lintHtml": "eslint -f html -o local/eslint.html . test/support/bin/snc",
     "snLint": "snLint -t sys_script_include resources/HttpCodeError.js && snLint -t sys_ws_operation resources/update-wsop.js",
     "require+": "echo disabled node -p 'const { validate, is } = require(\"./index\"); validate(\"str\", \"string\");'",
     "require-": "echo disabled node -p 'const { validate, is } = require(\"./index\"); validate(\"str\", \"int\");'",

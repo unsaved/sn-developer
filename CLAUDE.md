@@ -12,7 +12,8 @@ lists update set records, and runs SN-aware ESLint checks.
 ## Commands
 
 ```bash
-npm run lint          # ESLint this project's own JS (not SN scriptlets)
+npm run lint          # ESLint this project's own JS (not SN scriptlets).  Must run clean.
+npx eslint FILE.js    # ESLint just one file
 npm run snLint        # Lint the SN resource scriptlets via snLint
 npm test              # snLint, then tests with a fake instance and SDK (no network access)
 npm run lintHtml      # ESLint with HTML output to local/eslint.html
