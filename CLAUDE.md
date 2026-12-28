@@ -88,8 +88,10 @@ messages.
 - Arrow shorthand: omit parens for single params, omit braces/return for
   single-expression bodies.
 - Backtick template literals with `${}` — no string concatenation.
-- For multiline strings indented with surrounding code, use `@lib/dedent.js`.
-- For long single-line strings, use multiline backtick + `trimAndJoin`.
+- For multiline strings indented with surrounding code, use `dedent` from
+  npm module `@admc.com/apputil`.
+- For long single-line strings, use multiline backtick + `trimAndJoin` from the
+  same module.
 - Prefer ES Modules (`import`/`export`); use CommonJS only when forced.
 - `async/await` over raw Promises.
 - Honor `.eslintrc.json`; use inline directives to bypass rules only when
@@ -109,10 +111,11 @@ messages.
 - Prefer `conditional && command` / `&&`-`||` chains over `if/else`.
 - Single-line compounds when under 100 chars.
 - Use `[ ]` or `[[ ]]` based on shell support and cleanest syntax.
-- Use `<<<` backtick-quoted blocks for command stdin when appropriate:
+- Use `<<<` single-quoted blocks for command stdin when appropriate, or
+  double-quoted for interpolation:
   ```bash
-  command <<< `block without single-quotes
-  where interpolation is not needed.`
+  command <<< 'block without single-quotes
+  where interpolation is not needed.'
   ```
 
 ## Environment Variables
