@@ -66,13 +66,12 @@ describe("snLintHtmlReport", { concurrency: 3 }, () => {
         assert.match(stdout, /[1-9]\d* errors [+] 0 warnings/);
     });
 
-    test("total includes files with just one error",
-      { todo: "mergeEslintHtml.js of eslint-plugin-sn 3.21.0 ignores '1 error'" }, async t => {
-          const { run } = makeWorkArea(t);
-          const { stdout } = await run("snLintHtmlReport.js",
-            ["src/RuleError.js", "src/ParseError.js"]);
-          assert.equal(stdout.match(/(\d+) errors [+]/)[1], "3");
-      });
+    test("total includes files with just one error", async t => {
+        const { run } = makeWorkArea(t);
+        const { stdout } = await run("snLintHtmlReport.js",
+          ["src/RuleError.js", "src/ParseError.js"]);
+        assert.match(stdout, /<span>3 errors? [+] 0 warnings? = 3<[/]span>/);
+    });
 
     test("gives no report if a file can't be linted", async t => {
         const { dir, run } = makeWorkArea(t);

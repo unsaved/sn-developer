@@ -15,9 +15,10 @@ const lintStdin = (dir, name, alt = "scoped-es12") => spawnSync(process.execPath
 test("the required plugin version has the exit value contract", () => {
     const { dependencies } = require(path.join(projectDir, "package.json"));
     const { version } = require(path.join(pluginDir, "package.json"));
-    assert.equal(dependencies["@admc.com/eslint-plugin-sn"], "^3.21.0");
-    const [major, minor] = version.split(".").map(Number);
-    assert(major === 3 && minor >= 21, `Resolved plugin version is ${version}`);
+    assert.equal(dependencies["@admc.com/eslint-plugin-sn"], "^3.21.1");
+    const [major, minor, patch] = version.split(".").map(Number);
+    assert(major === 3 && (minor > 21 || minor === 21 && patch >= 1),
+      `Resolved plugin version is ${version}`);
 });
 
 test("snLint of stdin", OPTIONS, async t => {

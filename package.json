@@ -38,7 +38,7 @@
     "url": "https://github.com/unsaved/sn-developer.git"
   },
   "dependencies": {
-    "@admc.com/eslint-plugin-sn": "^3.21.0",
+    "@admc.com/eslint-plugin-sn": "^3.21.1",
     "ajv": "6.15.0",
     "axios": "^1.6.5",
     "entities": "^4.1.1",

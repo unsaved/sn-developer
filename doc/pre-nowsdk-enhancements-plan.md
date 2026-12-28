@@ -133,7 +133,7 @@ Each step is one commit, with its tests. Status: steps 1 to 8 are implemented. S
 
 | Step | Work | Defects | Packet cases |
 |---|---|---|---|
-| 1 | Require `eslint-plugin-sn` `^3.21.0` and update the lock file. Add the test harness and `npm test`. Exclude tests and this plan from the npm package | | P01 |
+| 1 | Require `eslint-plugin-sn` `^3.21.0` (later `^3.21.1`, which fixes the totals of merged HTML reports) and update the lock file. Add the test harness and `npm test`. Exclude tests and this plan from the npm package | | P01 |
 | 2 | Shared modules; subprocess error messages | 12, 16 | W02 |
 | 3 | Switch validation, lint-only prerequisites, help | 1-4, 17, 19, 23 | V01-V05, P04 |
 | 4 | Snapshot, lint through stdin, exit values | 9, 11, 21 | M05, M15, M21 |
@@ -162,7 +162,6 @@ The scratch reproduction already used the first two this way. Test files are ind
 
 **Open in other code:**
 
-- `mergeEslintHtml.js` of `eslint-plugin-sn` 3.21.0 matches "N errors" and "N warnings" but not "1 error" and "1 warning", so merged totals are too low. The rows are right. A `todo` test in `test/wrappers.test.js` reproduces it.
 - The Update Set export `resources/sn-developer_service-US.xml` has an older version of `resources/update-wsop.js`, which works the same. During the live check: upload the script with `snUpload`, test an upload through it, then export the Update Set again. Don't edit the XML by hand, because its records have payload hashes.
 
 ## 7. Release and acceptance
@@ -172,9 +171,9 @@ By the rule in `RELEASE-PACKAGING.md`, release a patch (**3.12.1**) first, and *
 1. `npm test`, `npm run lint`, `npm run test:packaging`
 2. Global and project-local installs from the packed tarball, checking which plugin version is really used
 3. Publication
-4. Corporate registry: install without specifying a version, then check the versions of both packages. This is also still open for plugin 3.21.0
+4. Corporate registry: install without specifying a version, then check the versions of both packages. The registry must have plugin 3.21.1 before `sn-developer` can be installed
 5. Live monitor check on a nonproduction instance: rejected then corrected source, upload and readback, brief file removal, target restored
 
-Upgrading a standalone global plugin doesn't change the copy nested in `sn-developer`. With the `^3.21.0` requirement, `npm up -g @admc.com/sn-developer` will have to replace an older nested copy.
+Upgrading a standalone global plugin doesn't change the copy nested in `sn-developer`. With the `^3.21.1` requirement, `npm up -g @admc.com/sn-developer` will have to replace an older nested copy.
 
 **Not tested so far:** Windows. The `fc` exit values, status 9009, Ctrl-C and stdin lint need a check there before 3.13.0.
