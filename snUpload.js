@@ -14,6 +14,7 @@ const { AppErr, mkAppThrowableHandler, getAppVersion, isPlainObject } =
 const UploadMap = require("./lib/UploadMap");
 const childFailure = require("./lib/childFailure");
 const pluginFile = require("./lib/pluginFile");
+const { REJECTED_STATUS } = require("./lib/exitValues");
 const { format, stripVTControlCharacters } = require("util");
 const path = require("path");
 const os = require("os");
@@ -112,9 +113,9 @@ Exit values:
 const yargsDict = yargs.argv;
 const MAX_TIMER_MS = 2147483647;  // Node.js fires timers with longer periods continuously
 const progName = yargsDict.$0.replace(/^.*[\\/]/, "");
-const REJECTED_STATUS = 2;
 const INTERRUPTED_STATUS = 130;
 const MAX_REJECTIONS_STATUS = 250;  // Higher snLint exit values mean that it didn't complete
+const NOT_EXECUTED_STATUSES = [126, 127, 9009];  // From UNIX shells and Windows
 const READ_RETRY_DELAYS_MS = [1000, 1000];
 const SETTLE_MS = 100;
 // We can't have sent anything if we got one of these
@@ -220,12 +221,19 @@ async function runOnce() {
  */
 async function monitor() {
     let evaluated = fs.readFileSync(file);  // Content that we have already seen, not uploaded
+    let isEmpty = false;
     process.stdin.on("data", data => { if (data.includes("\n")) requestStop(0); });
     process.on("SIGINT", () => requestStop(INTERRUPTED_STATUS));
     console.error(`Monitoring '${file}'.  Hit ENTER to exit.`);
     while (await pause(yargsDict.m)) {
         const bytes = await readSettledFile(evaluated);
-        if (!bytes || bytes.equals(evaluated)) continue;
+        if (!bytes) continue;
+        // Would pass lint, but more likely an editor is slow than that user wants to upload it
+        const wasEmpty = isEmpty;
+        isEmpty = !bytes.toString("utf8").trim() && !bytes.equals(evaluated);
+        if (isEmpty && !wasEmpty) console.warn(
+          `'${file}' is empty.  Ignoring that.  Run once without -m if you really want it.`);
+        if (isEmpty || bytes.equals(evaluated)) continue;
         evaluated = bytes;
         currentCycle = newCycle(bytes);
         if (!await runCycle(currentCycle)) console.error(`Still monitoring '${file}'.`);
@@ -591,11 +599,14 @@ function compare(remoteText, localBytes) {
           });
         const cfFailure = childFailure(pObj);
         if (cfFailure) throw new AppErr(`Comparator invocation failure: ${cfFailure}`);
-        // Many of the comparators will return non-0 if the files differ, as
-        // we intend.  So use stderr Buffer rather than .status to determine success.
-        if (pObj.stderr.length > 0)
-            console.error(`Did the comparator fail?\n${pObj.stderr.toString("utf8")}`);
         console.info(pObj.stdout.toString("utf8"));
+        // Many of the comparators will return non-0 if the files differ, as we intend.  We know
+        // the other exit values only of the default ones, and for others can just display stderr.
+        const isDefault = [DEFAULT_CF_CMD_UNIX, DEFAULT_CF_CMD_WIN].includes(comparatorCmd);
+        const stderr = pObj.stderr.toString("utf8");
+        if (NOT_EXECUTED_STATUSES.includes(pObj.status) || isDefault && pObj.status > 1)
+            throw new AppErr(`Comparator failed with exit value ${pObj.status}.\n${stderr}`);
+        if (stderr) console.error(`Did the comparator fail?\n${stderr}`);
     } finally {
         for (const tmpFile of [prevRevFile, snapshotFile]) try {
             fs.rmSync(tmpFile, { force: true });

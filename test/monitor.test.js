@@ -33,7 +33,7 @@ const monitor = async (testContext, switches = [], settings = {}) => {
     };
 };
 
-describe("snUpload -m", { concurrency: 4 }, () => {
+describe("snUpload -m", { concurrency: 8 }, () => {
     test("does nothing until content changes", async t => {
         const { save, stop, output, requests } = await monitor(t);
         await sleep(SEVERAL_POLLS_MS);
@@ -151,6 +151,34 @@ describe("snUpload -m", { concurrency: 4 }, () => {
         await until("comparison", () => output.stdout.includes("this.x = 6"));
         await stop();
         assert.deepEqual(sent(), [good(6)]);
+    });
+
+    test("ignores an empty file, and restored content", async t => {
+        const { file, save, stop, sent, output } = await monitor(t, ["-n"]);
+        fs.writeFileSync(file, "\n");
+        await until("warning", () => output.stderr.includes("is empty"));
+        await sleep(SEVERAL_POLLS_MS);
+        save(SOURCES["src/Good.js"].trimEnd());
+        await sleep(SEVERAL_POLLS_MS);
+        assert.deepEqual(sent(), []);
+        assert.equal(count(output.stderr, /is empty/g), 1);
+        save(good(15));
+        await until("comparison", () => output.stdout.includes("this.x = 15"));
+        await stop();
+        assert.deepEqual(sent(), [good(15)]);
+    });
+
+    test("stops if comparison fails, and says that the upload succeeded",
+      { skip: isWindows }, async t => {
+        const { save, done, sent } =
+          await monitor(t, ["-n"], { env: { SN_CF_COMMAND: "nosuch-command '%s' '%s'" } });
+        save(good(16));
+        const { status, stderr } = await done;
+        assert.equal(status, 1);
+        assert.match(stderr, /Comparator failed with exit value/);
+        assert.match(stderr, /The upload itself succeeded/);
+        assert.doesNotMatch(stderr, /Restarting/);
+        assert.deepEqual(sent(), [good(16)]);
     });
 
     test("stops if lint doesn't complete", async t => {
