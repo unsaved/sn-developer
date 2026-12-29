@@ -162,7 +162,6 @@ The scratch reproduction already used the first two this way. Test files are ind
 
 **Open in other code:**
 
-- The Update Set export `resources/sn-developer_service-US.xml` has an older version of `resources/update-wsop.js`, which works the same. During the live check: upload the script with `snUpload`, test an upload through it, then export the Update Set again. Don't edit the XML by hand, because its records have payload hashes.
 
 ## 7. Release and acceptance
 
