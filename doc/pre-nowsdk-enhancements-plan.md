@@ -172,4 +172,9 @@ By the rule in `RELEASE-PACKAGING.md`, release a patch (**3.12.1**) first, and *
 
 Upgrading a standalone global plugin doesn't change the copy nested in `sn-developer`. With the `^3.21.1` requirement, `npm up -g @admc.com/sn-developer` will have to replace an older nested copy.
 
-**Not tested so far:** Windows. The `fc` exit values, status 9009, Ctrl-C and stdin lint need a check there before 3.13.0.
+**Status on 2026-12-28:** 3.12.1 is published and accepted.
+
+- Items 1 to 3 passed, on Linux.
+- The maintainer did the corporate registry and Windows checks, and reported no problems.
+
+**3.13.0 is on hold.** Nothing that users would notice has changed since 3.12.1, so a release now would only cost time. Use 3.13.0 for the next release that does change something for them. The lint script and documentation changes made since 3.12.1 will go out with it.
