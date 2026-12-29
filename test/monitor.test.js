@@ -103,7 +103,8 @@ describe("snUpload -m", { concurrency: 8 }, () => {
             await until("acceptance", () => output.stderr.includes("ESLint success"));
             await stop();
             assert.deepEqual(requests(), []);
-            assert.match(output.stdout, action === "-L" ? /^<!DOCTYPE html>/ : /^\s*src/);
+            assert.match(output.stdout,
+              action === "-L" ? /^<!DOCTYPE html>/ : /^\s*sys_script_include[/]/);
         });
 
     for (const action of [undefined, "-n", "-c", "-l"])

@@ -41,6 +41,17 @@ another cascade directory).
 To defeat incompetent OOTB validation, update sys_script_validator records on your instance.
 We provide samples that you can just copy in.  See file "doc/scriptValidators.txt".
 
+### Updating
+Update your global installation regularly with this command, which is the same as the one to
+install it:
+```
+    npm i -g @admc.com/sn-developer
+```
+Don't use `npm up -g @admc.com/sn-developer` for this. It keeps the installed `eslint-plugin-sn` as
+long as that satisfies the minimum version, so you would miss lint corrections and enhancements.
+`npm i -g` gets the newest compatible `eslint-plugin-sn`, even if there is no new version of
+`sn-developer`.
+
 ### Transport and Authentication
 `snUpload` and `snMultiUpload` use one of two transport configurations:
 * **ServiceNow CLI (`snc`)** with a saved CLI profile (`SN_CLI_PROFILE`).
@@ -148,6 +159,8 @@ find snLint even though it is present.  If you hit this, install eslint-plugin-s
 ```
     npm i -g @admc.com/eslint-plugin-sn
 ```
+That is a separate copy, which updating sn-developer doesn't touch.  Run the same command regularly
+to update it too.
 
 To get invocation syntax help:
 ```

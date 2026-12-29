@@ -52,9 +52,10 @@ describe("snLintHtmlReport", { concurrency: 3 }, () => {
         assert.equal(status, 0, stderr);
         assert.equal(stdout.match(/<!DOCTYPE html>/g).length, 1);
         assert.match(stdout, /<[/]html>\s*$/);
-        const names = [...stdout.matchAll(/(src[/\\]\w+[.]js)/g)].map(([, name]) => name);
+        const names = stdout.match(/sys_script_include[/][\w-]+[/]\w+[.]js/g);
         assert.deepEqual([...new Set(names)],
-          ["Good", "RuleError", "ParseError"].map(name => path.join("src", `${name}.js`)));
+          ["Good", "RuleError", "ParseError"].map(name =>
+            `sys_script_include/scoped-es12/${name}.js`));
         assert.match(stdout, /1:33/);  // The position in the user's file
         assert.deepEqual(requests(), []);
     });

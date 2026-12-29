@@ -177,4 +177,4 @@ Upgrading a standalone global plugin doesn't change the copy nested in `sn-devel
 - Items 1 to 3 passed, on Linux.
 - The maintainer did the corporate registry and Windows checks, and reported no problems.
 
-**3.13.0 is on hold.** Nothing that users would notice has changed since 3.12.1, so a release now would only cost time. Use 3.13.0 for the next release that does change something for them. The lint script and documentation changes made since 3.12.1 will go out with it.
+**3.13.0 is on hold.** Nothing that users would notice has changed since 3.12.1, so a release now would only cost time. Use 3.13.0 for the next release that does change something for them. The lint script and documentation changes made since 3.12.1 go out with 3.12.2, which corrects the script names in lint reports.

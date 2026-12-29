@@ -1,5 +1,10 @@
 # Release notes
 
+## 3.12.2 (2026-12-29)
+
+- **Script names in lint reports.** Reports identify each script by its pseudopath again, with the table and alt, like `sys_script_include/scoped-es12/Testing.js`. With `eslint-plugin-sn` 3.21.0 and 3.21.1 they showed only the file name as you typed it, which was a mistake. Line and column numbers are still those of your own file. `eslint-plugin-sn` 3.21.2 or later is now required.
+- **Updating.** Update with `npm i -g @admc.com/sn-developer`, not `npm up -g`, which can leave you with an old `eslint-plugin-sn`. See [Updating](../README.md#updating).
+
 ## 3.12.1 (2026-12-28)
 
 ### What you may have to change

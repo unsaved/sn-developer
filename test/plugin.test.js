@@ -12,12 +12,12 @@ const lintStdin = (dir, name, alt = "scoped-es12") => spawnSync(process.execPath
     path.join(pluginDir, "snLint.js"), "-p", "-t", "sys_script_include", "-a", alt, name,
 ], { cwd: dir, input: SOURCES[name], encoding: "utf8" });
 
-test("the required plugin version has the exit value contract", () => {
+test("the required plugin version has the exit value contract and pseudopaths", () => {
     const { dependencies } = require(path.join(projectDir, "package.json"));
     const { version } = require(path.join(pluginDir, "package.json"));
-    assert.equal(dependencies["@admc.com/eslint-plugin-sn"], "^3.21.1");
+    assert.equal(dependencies["@admc.com/eslint-plugin-sn"], "^3.21.2");
     const [major, minor, patch] = version.split(".").map(Number);
-    assert(major === 3 && (minor > 21 || minor === 21 && patch >= 1),
+    assert(major === 3 && (minor > 21 || minor === 21 && patch >= 2),
       `Resolved plugin version is ${version}`);
 });
 
@@ -26,10 +26,10 @@ test("snLint of stdin", OPTIONS, async t => {
     await t.test("accepted source gives 0", () => {
         assert.equal(lintStdin(dir, "src/Good.js").status, 0);
     });
-    await t.test("rejected source gives the number of findings, and the real file name", () => {
+    await t.test("rejected source gives the number of findings, and the pseudopath", () => {
         const { status, stdout } = lintStdin(dir, "src/RuleError.js");
         assert.equal(status, 2);
-        assert.match(stdout, /^src[/\\]RuleError[.]js$/m);
+        assert.match(stdout, /^sys_script_include[/]scoped-es12[/]RuleError[.]js$/m);
         assert.match(stdout, /1:33 .*'undefinedOne' is not defined/);
     });
     await t.test("a parse error is rejected source", () => {
