@@ -160,9 +160,6 @@ The scratch reproduction already used the first two this way. Test files are ind
 
 **Added during implementation:** a monitor ignores a file that becomes empty, because empty source passes lint and an editor may be slow to write.
 
-**Open in other code:**
-
-
 ## 7. Release and acceptance
 
 By the rule in `RELEASE-PACKAGING.md`, release a patch (**3.12.1**) first, and **3.13.0** only after registry and integration acceptance. Record each of these separately, since passing one doesn't show another:
